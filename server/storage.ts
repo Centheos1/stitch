@@ -35,6 +35,7 @@ import type { z } from "zod";
 
 type QuoteInput = z.infer<typeof orderQuoteInput>;
 type ShippingSettings = z.infer<typeof shippingSettingsSchema>;
+const FIRST_INVOICE_NUMBER = 110_002;
 const invoiceCounterKey = { pk: "SETTINGS#INVOICE", sk: "COUNTER" };
 const invoiceTermsKey = { pk: "SETTINGS#INVOICE", sk: "META" };
 const shippingSettingsKey = { pk: "SETTINGS#SHIPPING", sk: "META" };
@@ -353,7 +354,10 @@ export class DynamoStorage implements IStorage {
       const { Item: invoice } = await doc.send(new GetCommand({
         TableName: tableName, Key: invoiceKey, ConsistentRead: true,
       }));
-      if (invoice) return invoiceNumberSchema.parse(invoice.invoiceNumber);
+      if (invoice) {
+        const invoiceNumber = invoiceNumberSchema.parse(invoice.invoiceNumber);
+        return invoiceNumber === "000002" ? String(FIRST_INVOICE_NUMBER) : invoiceNumber;
+      }
 
       const { Item: counter } = await doc.send(new GetCommand({
         TableName: tableName, Key: invoiceCounterKey, ConsistentRead: true,
@@ -361,7 +365,9 @@ export class DynamoStorage implements IStorage {
       const previous = counter?.lastNumber ?? 0;
       if (!Number.isSafeInteger(previous) || previous < 0) throw new Error("Invoice counter is invalid.");
       if (previous >= 999_999) throw new OrderRequestError("All six-digit invoice numbers have been used.", 409);
-      const next = previous + 1;
+      // The legacy second reservation now uses the first number of the new series.
+      const firstAvailable = previous >= 2 ? FIRST_INVOICE_NUMBER + 1 : FIRST_INVOICE_NUMBER;
+      const next = Math.max(previous + 1, firstAvailable);
       const invoiceNumber = String(next).padStart(6, "0");
 
       try {

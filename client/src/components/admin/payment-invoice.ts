@@ -74,7 +74,8 @@ export function createInvoiceDraft(order: Order, items: OrderItem[], { days, pay
 <tr><th colspan="3" align="left">Total due</th><td><strong>${money.format(order.totalAmount / 100)}</strong></td></tr>
 </tbody></table>
 <h3>How to pay</h3>
-<p><strong>Payment details</strong> ${paymentInstructions}<br>
+<p><strong>Payment details</strong><br>
+${paymentInstructions}<br>
 <strong>Payment reference</strong> ${escapeHtml(invoiceNumber)}</p>
 <p>We’ll begin making your order once payment has been received. If you have any questions, reply to this email.</p>
 <p>Thank you for shopping with STITCH!</p>`,
