@@ -5,19 +5,18 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { apiRequest } from "@/lib/queryClient";
-import { INBOX_FROM_ADDRESSES, PROBLEM_REPORT_SUBJECT, type MailThread, type Order, type OrderMessage } from "@shared/schema";
+import { getThreadMailbox, INBOX_FROM_ADDRESSES, PROBLEM_REPORT_SUBJECT, type Mailbox, type MailThread, type Order, type OrderMessage } from "@shared/schema";
 import { AttachmentList, MailBody } from "@/components/admin/MailBody";
 import { Loader2, Paperclip, Send, X } from "lucide-react";
 
 const mailboxes = { inbox: "Inbox", archive: "Archive", spam: "Spam" } as const;
-type Mailbox = keyof typeof mailboxes;
-type MailAction = "archive" | "restore" | "delete";
+type MailAction = "archive" | "restore" | "history" | "delete";
 
 function changeThread(threadId: string, action: MailAction) {
   const path = `/api/admin/inbox/${encodeURIComponent(threadId)}`;
-  return action === "delete"
-    ? readJson(path, "DELETE")
-    : readJson(`${path}/archive`, "POST", { archived: action === "archive" });
+  if (action === "delete") return readJson(path, "DELETE");
+  if (action === "history") return readJson(`${path}/history`, "POST");
+  return readJson(`${path}/archive`, "POST", { archived: action === "archive" });
 }
 
 type ThreadBundle = { thread: MailThread; messages: OrderMessage[] };
@@ -128,12 +127,11 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
     const request = ++listRequest.current;
     const nextThreads = await readJson<MailThread[]>(`/api/admin/inbox?box=${nextBox}`);
     if (request !== listRequest.current) return;
-    setThreads(nextThreads.filter((thread) =>
-      nextBox === "spam" ? thread.spam === true : !thread.spam && thread.archived === (nextBox === "archive"),
-    ));
+    setThreads(nextThreads.filter((thread) => getThreadMailbox(thread) === nextBox));
   };
 
   const switchBox = async (nextBox: Mailbox) => {
+    if (composing && !closeComposer()) return;
     threadRequest.current += 1;
     setBox(nextBox);
     setThreads([]);
@@ -230,6 +228,7 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
       const sent = await readJson<{ threadId: string }>("/api/admin/mail/send", "POST", {
         from, to, cc, bcc, subject, html, text, mode,
         threadId: mode === "new" ? "" : selectedId,
+        invoiceOrderId: mode === "new" ? invoice?.orderId : undefined,
         attachments: files,
       });
       resetComposer();
@@ -328,7 +327,7 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
         .filter(({ threadId }) => !completed.has(threadId))
         .map(({ threadId }) => threadId)));
 
-      const verb = { archive: "Archived", restore: "Moved to inbox", delete: "Deleted" }[action];
+      const verb = { archive: "Archived", restore: "Moved to inbox", history: "Moved to History", delete: "Deleted" }[action];
       if (completed.size > 0) {
         setBulkStatus(`${verb} ${completed.size} ${completed.size === 1 ? "conversation" : "conversations"}.`);
       }
@@ -363,11 +362,12 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
 
   const closeComposer = () => {
     if ((to || cc || bcc || subject || text.trim() || html || files.length) &&
-      !window.confirm("Discard this draft?")) return;
+      !window.confirm("Discard this draft?")) return false;
     for (const file of files) void removeFile(file.key);
     resetComposer();
     setComposing(false);
     setError("");
+    return true;
   };
 
   const composer = (
@@ -439,7 +439,7 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
     <div className="space-y-6">
       {error && !composing && <p role="alert" className="text-sm text-destructive">{error}</p>}
       <div className="flex flex-wrap gap-2">
-        {(Object.keys(mailboxes) as Mailbox[]).map((mailbox) => (
+        {(Object.keys(mailboxes) as (keyof typeof mailboxes)[]).map((mailbox) => (
           <Button key={mailbox} type="button" variant={box === mailbox ? "default" : "outline"}
             className={`rounded-xl ${box === mailbox ? "border-[#2D9950] bg-[#2D9950] text-white hover:border-[#2D9950] hover:bg-[#2D9950]" : ""}`}
             disabled={bulkAction !== null} onClick={() => void switchBox(mailbox)}>
@@ -447,6 +447,11 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
           </Button>
         ))}
         <Button type="button" variant="outline" className="rounded-xl" disabled={bulkAction !== null} onClick={() => { setComposing(true); setBundle(null); setSelectedId(null); resetComposer(); }}>Compose</Button>
+        <Button type="button" variant={box === "history" ? "default" : "outline"}
+          className={`rounded-xl ${box === "history" ? "border-[#2D9950] bg-[#2D9950] text-white hover:border-[#2D9950] hover:bg-[#2D9950]" : ""}`}
+          disabled={bulkAction !== null} onClick={() => void switchBox("history")}>
+          History
+        </Button>
       </div>
 
       {bulkStatus && <p role="status" className="text-sm text-muted-foreground">{bulkStatus}</p>}
@@ -522,7 +527,7 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
       ) : composing ? null : (
         <div className="overflow-hidden rounded-3xl border border-border bg-white">
           {threads.length === 0 ? (
-            <p className="p-8 text-center text-muted-foreground">{box === "spam" ? "No spam messages." : box === "archive" ? "Nothing is archived." : "The inbox is empty."}</p>
+            <p className="p-8 text-center text-muted-foreground">{{ spam: "No spam messages.", archive: "Nothing is archived.", history: "No conversations in History.", inbox: "The inbox is empty." }[box]}</p>
           ) : (
             <div className="divide-y">
               <div className="flex flex-wrap items-center gap-3 p-4" aria-busy={bulkAction !== null}>
@@ -544,6 +549,12 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
                       onClick={() => void applyBulkAction(box === "inbox" ? "archive" : "restore")}>
                       {box === "inbox" ? "Archive selected" : "Move selected to inbox"}
                     </Button>
+                    {(box === "inbox" || box === "archive") && (
+                      <Button size="sm" variant="outline" disabled={bulkAction !== null}
+                        onClick={() => void applyBulkAction("history")}>
+                        History selected
+                      </Button>
+                    )}
                     <Button size="sm" variant="outline" className="text-destructive" disabled={bulkAction !== null}
                       onClick={() => void applyBulkAction("delete")}>
                       Delete selected

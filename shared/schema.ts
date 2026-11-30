@@ -93,6 +93,7 @@ export const orderSchema = z.object({
   paymentRequestAmount: z.number().int().optional(),
   unreadCount: z.number().int().optional(),
   stockDeducted: z.boolean().optional(),
+  inHistory: z.boolean().optional(),
   createdAt: z.string(),
 });
 
@@ -138,6 +139,7 @@ export const orderMessageSchema = z.object({
   deliveryError: z.string().optional(),
   spam: z.boolean().optional(),
   archived: z.boolean().optional(),
+  inHistory: z.boolean().optional(),
   createdAt: z.string(),
 });
 
@@ -149,6 +151,7 @@ export const mailThreadSchema = z.object({
   lastMessageAt: z.string(),
   unreadCount: z.number().int(),
   archived: z.boolean(),
+  inHistory: z.boolean().optional(),
   spam: z.boolean().optional(),
 });
 
@@ -180,6 +183,14 @@ export type SelectedOption = z.infer<typeof selectedOptionSchema>;
 export type OrderMessage = z.infer<typeof orderMessageSchema>;
 export type MailAttachment = z.infer<typeof mailAttachmentSchema>;
 export type MailThread = z.infer<typeof mailThreadSchema>;
+export const mailboxSchema = z.enum(["inbox", "archive", "spam", "history"]);
+export type Mailbox = z.infer<typeof mailboxSchema>;
+
+export function getThreadMailbox(thread: MailThread): Mailbox {
+  if (thread.spam) return "spam";
+  if (thread.inHistory) return "history";
+  return thread.archived ? "archive" : "inbox";
+}
 
 export type CreateProductRequest = InsertProduct;
 export type UpdateProductRequest = Partial<InsertProduct>;

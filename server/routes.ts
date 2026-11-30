@@ -9,7 +9,7 @@ import { changePassword, login, logout, requireAdmin } from "./auth";
 import { deliver, MAIL_FROM, replyAddress, textToHtml } from "./mail";
 import { putHtml, readBytes, createOutgoingUpload, deleteObjects } from "./mail-files";
 import { MailInputError, messageHtml, removeThread, saveContactMessage, sendInboxMail } from "./inbox";
-import { shippingSettingsSchema, type OrderMessage } from "@shared/schema";
+import { mailboxSchema, shippingSettingsSchema, type OrderMessage } from "@shared/schema";
 import { randomUUID } from "crypto";
 import { logError } from "./logging";
 
@@ -268,8 +268,8 @@ export async function registerRoutes(
 
   app.get("/api/admin/inbox", requireAdmin, async (req, res) => {
     try {
-      const box = req.query.box;
-      res.json(await storage.listMailThreads(box === "archive" || box === "spam" ? box : "inbox"));
+      const box = mailboxSchema.safeParse(req.query.box);
+      res.json(await storage.listMailThreads(box.success ? box.data : "inbox"));
     } catch (err) {
       logError("List inbox threads", err);
       res.status(500).json({ message: "Internal server error" });
@@ -291,13 +291,26 @@ export async function registerRoutes(
   app.post("/api/admin/inbox/:threadId/archive", requireAdmin, async (req, res) => {
     try {
       const archived = req.body?.archived !== false;
-      await storage.setThreadArchived(String(req.params.threadId), archived);
+      await storage.moveMailThread(String(req.params.threadId), archived ? "archive" : "inbox");
       res.json({ success: true });
     } catch (err) {
       const message = err instanceof Error ? err.message : "Internal server error";
       res.status(message.includes("not found") || message.includes("ConditionalCheckFailed") ? 404 : 500).json({
         message: message.includes("not found") ? "That conversation was not found." : "Internal server error",
       });
+    }
+  });
+
+  app.post("/api/admin/inbox/:threadId/history", requireAdmin, async (req, res) => {
+    try {
+      await storage.moveMailThread(String(req.params.threadId), "history");
+      res.json({ success: true });
+    } catch (error) {
+      if (error instanceof Error && (error.name === "ConditionalCheckFailedException" || error.message === "Message not found")) {
+        return res.status(409).json({ message: "That conversation is unavailable to move to History." });
+      }
+      logError("Move mail to history", error);
+      res.status(500).json({ message: "Could not move the conversation to History." });
     }
   });
 
@@ -323,6 +336,7 @@ export async function registerRoutes(
         text: typeof req.body?.text === "string" ? req.body.text : "",
         threadId: typeof req.body?.threadId === "string" ? req.body.threadId : "",
         mode: typeof req.body?.mode === "string" ? req.body.mode : "new",
+        invoiceOrderId: typeof req.body?.invoiceOrderId === "string" ? req.body.invoiceOrderId : undefined,
         attachments: Array.isArray(req.body?.attachments) ? req.body.attachments : [],
       });
       await storage.markThreadRead(sent.threadId);
@@ -460,6 +474,21 @@ export async function registerRoutes(
     } catch (err) {
       logError("Send order message", err);
       res.status(500).json({ message: "Internal server error" });
+    }
+  });
+
+  app.post("/api/admin/orders/:id/history", requireAdmin, async (req, res) => {
+    const inHistory = req.body?.inHistory;
+    if (typeof inHistory !== "boolean") return res.status(400).json({ message: "Choose whether to move the order to History." });
+    try {
+      await storage.setOrderHistory(String(req.params.id), inHistory);
+      res.json({ success: true });
+    } catch (error) {
+      if (error instanceof Error && error.name === "ConditionalCheckFailedException") {
+        return res.status(404).json({ message: "Order not found." });
+      }
+      logError("Move order", error);
+      res.status(500).json({ message: "Could not move the order." });
     }
   });
 

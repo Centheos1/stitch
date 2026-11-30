@@ -93,8 +93,12 @@ export async function sendInboxMail(input: {
   text?: string;
   threadId?: string;
   mode?: string;
+  invoiceOrderId?: string;
   attachments?: { key: string; filename: string; contentType: string }[];
 }): Promise<{ threadId: string; message: OrderMessage }> {
+  if (input.invoiceOrderId && ((input.mode ?? "new") !== "new" || !await storage.getReservedInvoiceNumber(input.invoiceOrderId))) {
+    throw new MailInputError("Reopen the invoice from its order before sending.");
+  }
   const from = assertFrom(input.from);
   const to = parseAddressList(input.to);
   const cc = parseAddressList(input.cc ?? "");
@@ -240,6 +244,7 @@ export async function sendInboxMail(input: {
     correspondent,
     snippet: writtenText || subject,
     message,
+    invoiceOrderId: input.invoiceOrderId,
   });
   return { threadId, message };
 }

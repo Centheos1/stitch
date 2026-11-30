@@ -35,7 +35,7 @@ function dispatchEstimate(items: OrderItem[]): string {
   return `${days} business days after payment is received`;
 }
 
-export type InvoiceDraft = { to: string; subject: string; html: string };
+export type InvoiceDraft = { orderId: string; to: string; subject: string; html: string };
 
 export function createInvoiceDraft(order: Order, items: OrderItem[], { days, paymentDetails, invoiceNumber }: InvoiceTerms & { invoiceNumber: string }): InvoiceDraft {
   let subtotal = 0;
@@ -55,6 +55,7 @@ export function createInvoiceDraft(order: Order, items: OrderItem[], { days, pay
   const postcode = order.shippingPostcode ? `<br>Postcode ${escapeHtml(order.shippingPostcode)}` : "";
 
   return {
+    orderId: order.id,
     to: order.email,
     subject: `STITCH payment invoice ${invoiceNumber}`,
     html: `${INVOICE_LOGO_HTML}

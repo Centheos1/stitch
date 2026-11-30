@@ -28,6 +28,8 @@ import {
   type OrderItem,
   type OrderMessage,
   type MailThread,
+  type Mailbox,
+  getThreadMailbox,
 } from "@shared/schema";
 import { doc, tableName } from "./dynamo";
 import type { orderQuoteInput } from "@shared/routes";
@@ -60,12 +62,14 @@ export interface IStorage {
   createOrder(input: QuoteInput & { expectedTotal: number; expectedShipping: number }): Promise<{ order: Order; items: OrderItem[] }>;
   listOrders(): Promise<Order[]>;
   getOrder(id: string, options?: { includeMakingTimes?: boolean }): Promise<{ order: Order; items: OrderItem[]; messages: OrderMessage[] } | undefined>;
+  setOrderHistory(id: string, inHistory: boolean): Promise<void>;
+  getReservedInvoiceNumber(orderId: string): Promise<string | undefined>;
   markOrderRead(id: string): Promise<void>;
   saveOrderMessage(orderId: string | undefined, message: OrderMessage): Promise<void>;
   setOrderStatus(id: string, status: string, paymentRequestAmount?: number): Promise<Order | undefined>;
   listUnmatchedMail(): Promise<OrderMessage[]>;
   attachMail(messageId: string, orderId: string): Promise<void>;
-  listMailThreads(box: "inbox" | "archive" | "spam"): Promise<MailThread[]>;
+  listMailThreads(box: Mailbox): Promise<MailThread[]>;
   getMailThread(threadId: string): Promise<{ thread: MailThread; messages: OrderMessage[] } | undefined>;
   getMailMessage(id: string): Promise<OrderMessage | undefined>;
   saveThreadMessage(input: {
@@ -74,8 +78,9 @@ export interface IStorage {
     correspondent: string;
     snippet: string;
     message: OrderMessage;
+    invoiceOrderId?: string;
   }): Promise<void>;
-  setThreadArchived(threadId: string, archived: boolean): Promise<void>;
+  moveMailThread(threadId: string, destination: Exclude<Mailbox, "spam">): Promise<void>;
   markThreadRead(threadId: string): Promise<void>;
   deleteMailThread(threadId: string): Promise<OrderMessage[]>;
   discardUnmatched(message: OrderMessage): Promise<void>;
@@ -127,6 +132,7 @@ function toThread(item: Record<string, unknown>): MailThread {
     unreadCount: typeof item.unreadCount === "number" ? item.unreadCount : 0,
     archived: item.archived === true,
     spam: item.spam === true,
+    inHistory: item.inHistory === true,
   };
 }
 
@@ -139,6 +145,7 @@ function legacyThread(message: OrderMessage): MailThread {
     lastMessageAt: message.createdAt,
     unreadCount: message.archived ? 0 : 1,
     archived: message.archived === true,
+    inHistory: message.inHistory === true,
   };
 }
 
@@ -347,17 +354,21 @@ export class DynamoStorage implements IStorage {
     return invoiceTermsSchema.parse(Attributes);
   }
 
+  async getReservedInvoiceNumber(orderId: string): Promise<string | undefined> {
+    const { Item } = await doc.send(new GetCommand({
+      TableName: tableName, Key: { pk: `ORDER#${orderId}`, sk: "INVOICE" }, ConsistentRead: true,
+    }));
+    if (!Item) return undefined;
+    const invoiceNumber = invoiceNumberSchema.parse(Item.invoiceNumber);
+    return invoiceNumber === "000002" ? String(FIRST_INVOICE_NUMBER) : invoiceNumber;
+  }
+
   async reserveInvoiceNumber(orderId: string): Promise<string | undefined> {
     const orderKey = { pk: `ORDER#${orderId}`, sk: "META" };
     const invoiceKey = { pk: orderKey.pk, sk: "INVOICE" };
     for (let attempt = 0; attempt < 8; attempt += 1) {
-      const { Item: invoice } = await doc.send(new GetCommand({
-        TableName: tableName, Key: invoiceKey, ConsistentRead: true,
-      }));
-      if (invoice) {
-        const invoiceNumber = invoiceNumberSchema.parse(invoice.invoiceNumber);
-        return invoiceNumber === "000002" ? String(FIRST_INVOICE_NUMBER) : invoiceNumber;
-      }
+      const reserved = await this.getReservedInvoiceNumber(orderId);
+      if (reserved) return reserved;
 
       const { Item: counter } = await doc.send(new GetCommand({
         TableName: tableName, Key: invoiceCounterKey, ConsistentRead: true,
@@ -567,6 +578,16 @@ export class DynamoStorage implements IStorage {
     };
   }
 
+  async setOrderHistory(id: string, inHistory: boolean): Promise<void> {
+    await doc.send(new UpdateCommand({
+      TableName: tableName,
+      Key: { pk: `ORDER#${id}`, sk: "META" },
+      UpdateExpression: "SET inHistory = :inHistory",
+      ConditionExpression: "attribute_exists(pk)",
+      ExpressionAttributeValues: { ":inHistory": inHistory },
+    }));
+  }
+
   async markOrderRead(id: string): Promise<void> {
     await doc.send(new UpdateCommand({
       TableName: tableName,
@@ -602,7 +623,7 @@ export class DynamoStorage implements IStorage {
     }
   }
 
-  async listMailThreads(box: "inbox" | "archive" | "spam"): Promise<MailThread[]> {
+  async listMailThreads(box: Mailbox): Promise<MailThread[]> {
     const [rows, legacy] = await Promise.all([
       queryAll({
         KeyConditionExpression: "pk = :pk AND begins_with(sk, :sk)",
@@ -610,14 +631,9 @@ export class DynamoStorage implements IStorage {
       }),
       box === "spam" ? [] : this.listUnmatchedMail(),
     ]);
-    const archived = box === "archive";
-    const threads = rows.map(toThread).filter((thread) =>
-      box === "spam" ? thread.spam : !thread.spam && thread.archived === archived,
-    );
-    for (const message of legacy) {
-      if ((message.archived === true) === archived) threads.push(legacyThread(message));
-    }
-    return threads.sort((a, b) => b.lastMessageAt.localeCompare(a.lastMessageAt));
+    return [...rows.map(toThread), ...legacy.map(legacyThread)]
+      .filter((thread) => getThreadMailbox(thread) === box)
+      .sort((a, b) => b.lastMessageAt.localeCompare(a.lastMessageAt));
   }
 
   async getMailThread(threadId: string): Promise<{ thread: MailThread; messages: OrderMessage[] } | undefined> {
@@ -669,6 +685,7 @@ export class DynamoStorage implements IStorage {
     correspondent: string;
     snippet: string;
     message: OrderMessage;
+    invoiceOrderId?: string;
   }): Promise<void> {
     const message: OrderMessage = { ...input.message, threadId: input.threadId };
     const pk = `THREAD#${input.threadId}`;
@@ -713,28 +730,56 @@ export class DynamoStorage implements IStorage {
         },
       },
     });
-    await doc.send(new TransactWriteCommand({ TransactItems: writes, ClientRequestToken: message.id }));
+    if (input.invoiceOrderId && message.delivered === true) {
+      writes.push({
+        Update: {
+          TableName: tableName,
+          Key: { pk: `ORDER#${input.invoiceOrderId}`, sk: "META" },
+          UpdateExpression: "SET inHistory = :inHistory",
+          ConditionExpression: "attribute_exists(pk)",
+          ExpressionAttributeValues: { ":inHistory": true },
+        },
+      });
+    }
+    const command = new TransactWriteCommand({ TransactItems: writes, ClientRequestToken: message.id });
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await doc.send(command);
+        return;
+      } catch (error) {
+        if (!input.invoiceOrderId || attempt >= 3 || !(error instanceof TransactionCanceledException) ||
+          !error.CancellationReasons?.some(({ Code }) => Code === "TransactionConflict")) throw error;
+        await delay(25 * (attempt + 1));
+      }
+    }
   }
 
-  async setThreadArchived(threadId: string, archived: boolean): Promise<void> {
-    if (threadId.startsWith("unmatched-")) {
+  async moveMailThread(threadId: string, destination: Exclude<Mailbox, "spam">): Promise<void> {
+    const legacy = threadId.startsWith("unmatched-");
+    let key = { pk: "MAILBOX#inbox", sk: `THREAD#${threadId}` };
+    if (legacy) {
       const found = await this.getMailThread(threadId);
       if (!found) throw new Error("Message not found");
       const message = found.messages[0];
-      await doc.send(new UpdateCommand({
-        TableName: tableName,
-        Key: { pk: "INBOX#unmatched", sk: `MSG#${message.createdAt}#${message.id}` },
-        UpdateExpression: "SET archived = :archived",
-        ExpressionAttributeValues: { ":archived": archived },
-      }));
-      return;
+      key = { pk: "INBOX#unmatched", sk: `MSG#${message.createdAt}#${message.id}` };
     }
+    const moveToHistory = destination === "history";
+    const protectSpam = moveToHistory && !legacy;
+    const removeFields = destination === "inbox" && !legacy ? "inHistory, spam" : "inHistory";
     await doc.send(new UpdateCommand({
       TableName: tableName,
-      Key: { pk: "MAILBOX#inbox", sk: `THREAD#${threadId}` },
-      UpdateExpression: archived ? "SET archived = :archived" : "SET archived = :archived REMOVE spam",
-      ConditionExpression: "attribute_exists(pk)",
-      ExpressionAttributeValues: { ":archived": archived },
+      Key: key,
+      UpdateExpression: moveToHistory
+        ? "SET archived = :archived, inHistory = :history"
+        : `SET archived = :archived REMOVE ${removeFields}`,
+      ConditionExpression: protectSpam
+        ? "attribute_exists(pk) AND (attribute_not_exists(spam) OR spam = :notSpam)"
+        : "attribute_exists(pk)",
+      ExpressionAttributeValues: {
+        ":archived": destination === "archive",
+        ...(moveToHistory ? { ":history": true } : {}),
+        ...(protectSpam ? { ":notSpam": false } : {}),
+      },
     }));
   }
 
@@ -841,11 +886,18 @@ export class DynamoStorage implements IStorage {
     }
 
     const orderWrite = {
-      Put: {
+      Update: {
         TableName: tableName,
-        Item: { pk: `ORDER#${id}`, sk: "META", ...order },
+        Key: { pk: `ORDER#${id}`, sk: "META" },
+        UpdateExpression: paymentRequestAmount === undefined
+          ? "SET #status = :status, stockDeducted = :deducted"
+          : "SET #status = :status, stockDeducted = :deducted, paymentRequestAmount = :paymentRequestAmount",
         ConditionExpression: "attribute_exists(pk) AND (attribute_not_exists(stockDeducted) OR stockDeducted = :notDeducted)",
-        ExpressionAttributeValues: { ":notDeducted": false },
+        ExpressionAttributeNames: { "#status": "status" },
+        ExpressionAttributeValues: {
+          ":status": status, ":deducted": true, ":notDeducted": false,
+          ...(paymentRequestAmount === undefined ? {} : { ":paymentRequestAmount": paymentRequestAmount }),
+        },
       },
     };
     const inventoryWrites = inventoryChanges.map(({ product, quantity }) => ({

@@ -1,6 +1,6 @@
 import { invoiceDraftSettingsSchema } from "@shared/invoice-terms";
 import { createInvoiceDraft, type InvoiceDraft } from "./payment-invoice";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -12,6 +12,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { apiRequest } from "@/lib/queryClient";
@@ -34,6 +35,11 @@ async function readJson<T>(path: string, method = "GET", body?: unknown): Promis
 
 export function OrdersPanel({ onReviewInvoice }: { onReviewInvoice: (draft: InvoiceDraft) => void }) {
   const [orders, setOrders] = useState<Order[]>([]);
+  const [showHistory, setShowHistory] = useState(false);
+  const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
+  const [moving, setMoving] = useState(false);
+  const [moveStatus, setMoveStatus] = useState("");
+  const orderRequest = useRef(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [bundle, setBundle] = useState<OrderBundle | null>(null);
   const [loading, setLoading] = useState(true);
@@ -47,9 +53,11 @@ export function OrdersPanel({ onReviewInvoice }: { onReviewInvoice: (draft: Invo
   };
 
   const openOrder = async (id: string) => {
+    const request = ++orderRequest.current;
     setSelectedId(id);
     setError("");
     const next = await readJson<OrderBundle>(`/api/admin/orders/${id}`);
+    if (request !== orderRequest.current) return;
     setBundle(next);
     setOrders((current) => current.map((order) => order.id === id ? { ...order, unreadCount: 0 } : order));
   };
@@ -97,6 +105,48 @@ export function OrdersPanel({ onReviewInvoice }: { onReviewInvoice: (draft: Invo
     }
   };
 
+  const closeOrder = () => {
+    orderRequest.current += 1;
+    setSelectedId(null);
+    setBundle(null);
+  };
+
+  const switchOrderList = (history: boolean) => {
+    closeOrder();
+    setShowHistory(history);
+    setCheckedIds(new Set());
+    setMoveStatus("");
+    setError("");
+  };
+
+  const moveOrders = async (ids: string[], inHistory: boolean) => {
+    if (ids.length === 0 || moving) return;
+    setMoving(true);
+    setError("");
+    setMoveStatus("");
+    closeOrder();
+    const completed = new Set<string>();
+    try {
+      for (let index = 0; index < ids.length; index += 5) {
+        await Promise.allSettled(ids.slice(index, index + 5).map(async (id) => {
+          await readJson(`/api/admin/orders/${encodeURIComponent(id)}/history`, "POST", { inHistory });
+          completed.add(id);
+        }));
+      }
+      setOrders((current) => current.map((order) => completed.has(order.id) ? { ...order, inHistory } : order));
+      setCheckedIds(new Set(ids.filter((id) => !completed.has(id))));
+      if (completed.size > 0) {
+        setMoveStatus(`Moved ${completed.size} ${completed.size === 1 ? "order" : "orders"} to ${inHistory ? "History" : "Current orders"}.`);
+      }
+      const failed = ids.length - completed.size;
+      if (failed > 0) {
+        setError(`Could not move ${failed} ${failed === 1 ? "order" : "orders"}. Try again with the remaining selection.`);
+      }
+    } finally {
+      setMoving(false);
+    }
+  };
+
   async function reviewInvoice() {
     if (!bundle) return;
     setSending(true);
@@ -117,14 +167,25 @@ export function OrdersPanel({ onReviewInvoice }: { onReviewInvoice: (draft: Invo
     return <div className="p-12 text-center text-muted-foreground"><Loader2 className="mx-auto h-6 w-6 animate-spin" /></div>;
   }
 
+  const visibleOrders = orders.filter((order) => Boolean(order.inHistory) === showHistory);
+  const selectedOrderIds = visibleOrders.filter(({ id }) => checkedIds.has(id)).map(({ id }) => id);
+  const selectedCount = selectedOrderIds.length;
+
   return (
     <div className="space-y-6">
-      {error && <p className="text-destructive text-sm">{error}</p>}
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" variant={showHistory ? "outline" : "default"} aria-pressed={!showHistory}
+          className="rounded-xl" disabled={sending || moving} onClick={() => switchOrderList(false)}>Current orders</Button>
+        <Button type="button" variant={showHistory ? "default" : "outline"} aria-pressed={showHistory}
+          className="rounded-xl" disabled={sending || moving} onClick={() => switchOrderList(true)}>History</Button>
+      </div>
+      {error && <p role="alert" className="text-destructive text-sm">{error}</p>}
+      {moveStatus && <p role="status" className="text-sm text-muted-foreground">{moveStatus}</p>}
 
       {bundle && selectedId ? (
         <div className="bg-white rounded-3xl border border-border p-6">
-          <Button variant="outline" size="sm" className="rounded-xl mb-4" onClick={() => { setBundle(null); setSelectedId(null); }}>
-            All orders
+          <Button variant="outline" size="sm" className="rounded-xl mb-4" disabled={sending} onClick={closeOrder}>
+            {showHistory ? "Back to History" : "All orders"}
           </Button>
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
@@ -153,6 +214,9 @@ export function OrdersPanel({ onReviewInvoice }: { onReviewInvoice: (draft: Invo
           <div className="mt-4 flex flex-wrap gap-2">
             <Button size="sm" className="rounded-xl" disabled={sending} onClick={reviewInvoice}>
               Review invoice
+            </Button>
+            <Button size="sm" variant="outline" className="rounded-xl" disabled={sending || moving} onClick={() => void moveOrders([bundle.order.id], !bundle.order.inHistory)}>
+              {bundle.order.inHistory ? "Move back to Orders" : "Move to History"}
             </Button>
             {STATUSES.map((status) => (
               <AlertDialog key={status}>
@@ -208,21 +272,57 @@ export function OrdersPanel({ onReviewInvoice }: { onReviewInvoice: (draft: Invo
         </div>
       ) : (
         <div className="bg-white rounded-3xl border border-border overflow-hidden">
-          {orders.length === 0 ? (
-            <p className="p-8 text-center text-muted-foreground">No orders yet.</p>
+          {visibleOrders.length === 0 ? (
+            <p className="p-8 text-center text-muted-foreground">{showHistory ? "No orders in History." : "No current orders."}</p>
           ) : (
             <div className="divide-y">
-              {orders.map((order) => (
-                <button key={order.id} type="button" onClick={() => openOrder(order.id)} className="w-full text-left p-4 hover:bg-muted/30 flex items-center justify-between gap-4">
-                  <span>
-                    <span className="font-semibold">{order.name}</span>
-                    <span className="block text-sm text-muted-foreground">{new Date(order.createdAt).toLocaleString()} · {order.status.replaceAll("_", " ")}</span>
-                  </span>
-                  <span className="font-bold">
-                    {(order.unreadCount ?? 0) > 0 ? <span className="mr-2 rounded-full bg-slate-900 px-2 py-0.5 text-xs text-white">{order.unreadCount}</span> : null}
-                    {money(order.totalAmount)}
-                  </span>
-                </button>
+              <div className="flex flex-wrap items-center gap-3 p-4" aria-busy={moving}>
+                <label className="flex items-center gap-2 text-sm font-medium">
+                  <Checkbox
+                    checked={selectedCount === visibleOrders.length ? true : selectedCount > 0 ? "indeterminate" : false}
+                    className="relative data-[state=indeterminate]:after:absolute data-[state=indeterminate]:after:inset-x-0.5 data-[state=indeterminate]:after:top-1/2 data-[state=indeterminate]:after:h-0.5 data-[state=indeterminate]:after:bg-current data-[state=indeterminate]:[&_svg]:hidden"
+                    disabled={moving}
+                    onCheckedChange={(checked) => setCheckedIds(new Set(checked === true ? visibleOrders.map(({ id }) => id) : []))}
+                  />
+                  Select all
+                </label>
+                {selectedCount > 0 && (
+                  <>
+                    <span className="text-sm text-muted-foreground" aria-live="polite">{selectedCount} selected</span>
+                    <Button type="button" size="sm" variant="outline" disabled={moving}
+                      onClick={() => void moveOrders(selectedOrderIds, !showHistory)}>
+                      {showHistory ? "Move selected to Current orders" : "History selected"}
+                    </Button>
+                    {moving && <Loader2 aria-label="Moving orders" className="h-4 w-4 animate-spin" />}
+                  </>
+                )}
+              </div>
+              {visibleOrders.map((order) => (
+                <div key={order.id} className="flex items-center pl-4 hover:bg-muted/30">
+                  <Checkbox
+                    aria-label={`Select order from ${order.name}`}
+                    checked={checkedIds.has(order.id)}
+                    disabled={moving}
+                    onCheckedChange={(checked) => setCheckedIds((current) => {
+                      const next = new Set(current);
+                      if (checked === true) next.add(order.id);
+                      else next.delete(order.id);
+                      return next;
+                    })}
+                  />
+                  <button type="button" disabled={moving}
+                    onClick={() => void openOrder(order.id).catch(() => setError("Could not open the order."))}
+                    className="flex min-w-0 flex-1 items-center justify-between gap-4 p-4 text-left">
+                    <span>
+                      <span className="font-semibold">{order.name}</span>
+                      <span className="block text-sm text-muted-foreground">{new Date(order.createdAt).toLocaleString()} · {order.status.replaceAll("_", " ")}</span>
+                    </span>
+                    <span className="font-bold">
+                      {(order.unreadCount ?? 0) > 0 ? <span className="mr-2 rounded-full bg-slate-900 px-2 py-0.5 text-xs text-white">{order.unreadCount}</span> : null}
+                      {money(order.totalAmount)}
+                    </span>
+                  </button>
+                </div>
               ))}
             </div>
           )}
