@@ -3,6 +3,7 @@ import { useRoute } from "wouter";
 import { useProduct } from "@/hooks/use-products";
 import { remainingStock, unitPrice, useCart } from "@/hooks/use-cart";
 import { type SelectedOption } from "@shared/schema";
+import { NATIVITY_CHOICES, NATIVITY_OPTION_NAME, NATIVITY_PRODUCT_ID, nativityChoicePrice } from "@shared/nativity";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { useState, useRef, useCallback, useEffect } from "react";
@@ -17,6 +18,7 @@ export default function ProductDetail() {
   const addItem = useCart((state) => state.addItem);
   const cartItems = useCart((state) => state.items);
   const [quantity, setQuantity] = useState(1);
+  const [nativityQuantities, setNativityQuantities] = useState<Partial<Record<(typeof NATIVITY_CHOICES)[number], number>>>({});
   const [selectedOptions, setSelectedOptions] = useState<Record<string, string>>({});
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [lightboxOpen, setLightboxOpen] = useState(false);
@@ -34,7 +36,7 @@ export default function ProductDetail() {
     name: option.name,
     choice: selectedOptions[option.name] || option.choices[0]?.label || "",
   }));
-  const price = product ? unitPrice(product, chosen) : 0;
+
 
   const clampPan = useCallback((nextPan: { x: number; y: number }, currentZoom: number) => {
     const container = lightboxContainerRef.current;
@@ -155,11 +157,30 @@ export default function ProductDetail() {
 
   const available = remainingStock(cartItems, product);
   const selectedQuantity = Math.min(quantity, Math.max(1, available));
+  const isNativity = product.id === NATIVITY_PRODUCT_ID;
+  const price = unitPrice(product, chosen);
+  const nativityParts = isNativity ? NATIVITY_CHOICES.map((choice) => {
+    const options = [...chosen, { name: NATIVITY_OPTION_NAME, choice }];
+    const partPrice = nativityChoicePrice(product, choice) === undefined ? undefined : unitPrice(product, options);
+    return { choice, options, price: partPrice, quantity: partPrice === undefined ? 0 : nativityQuantities[choice] ?? 0 };
+  }) : [];
+  const nativityQuantity = nativityParts.reduce((total, part) => total + part.quantity, 0);
+  const nativityTotal = nativityParts.reduce((total, part) => total + (part.price ?? 0) * part.quantity, 0);
+  const canAddToCart = available > 0 && (!isNativity || (
+    nativityQuantity > 0 && nativityQuantity <= available && Number.isSafeInteger(nativityTotal)
+  ));
 
   const handleAddToCart = () => {
-    if (!product) return;
-    addItem(product, selectedQuantity, chosen);
-    setQuantity(1);
+    if (!canAddToCart) return;
+    if (isNativity) {
+      for (const part of nativityParts) {
+        if (part.quantity > 0) addItem(product, part.quantity, part.options);
+      }
+      setNativityQuantities({});
+    } else {
+      addItem(product, selectedQuantity, chosen);
+      setQuantity(1);
+    }
   };
 
   const showHandmadeNote = product.id === "8" || product.id === "9"; // Christmas wreath and Nativity scene.
@@ -248,8 +269,12 @@ export default function ProductDetail() {
                   {product.description}
                 </p>
               )}
+              <p className="mb-4 border-t border-border pt-6 text-sm font-semibold">
+                <StockLabel product={product} />
+              </p>
+
               {(product.madeFrom?.trim() || product.measurements || showHandmadeNote) && (
-                <Collapsible key={product.id} className="mb-6 border-t border-border pt-6">
+                <Collapsible key={product.id} className="mb-6">
                   <CollapsibleTrigger asChild>
                     <Button type="button" variant="outline" className="group rounded-xl">
                       Product information
@@ -276,6 +301,48 @@ export default function ProductDetail() {
                 </Collapsible>
               )}
 
+              {isNativity && (
+                <fieldset className="mb-6 space-y-2 text-muted-foreground">
+                  <legend className="mb-2 text-sm font-semibold text-foreground">
+                    The Nativity Scene is available as the entire scene or in parts.
+                    <br />
+                    Please select the parts of the Nativity you wish to purchase.
+                  </legend>
+                  {nativityParts.map(({ choice, price: partPrice, quantity: partQuantity }) => (
+                    <div key={choice} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <span className="min-w-0 flex-1">{choice}</span>
+                      <span className="shrink-0 font-semibold tabular-nums text-foreground">
+                        {partPrice === undefined ? "Unavailable" : `$${(partPrice / 100).toFixed(2)}`}
+                      </span>
+                      {partPrice !== undefined && (
+                        <div role="group" aria-label={`Quantity for ${choice}`}
+                          className="flex shrink-0 items-center overflow-hidden rounded-lg border border-border bg-white text-foreground">
+                          <button type="button" aria-label={`Decrease quantity for ${choice}`}
+                            disabled={partQuantity === 0}
+                            onClick={() => setNativityQuantities((current) => ({ ...current, [choice]: partQuantity - 1 }))}
+                            className="p-2 hover:bg-muted disabled:opacity-40">
+                            <Minus className="h-3.5 w-3.5" />
+                          </button>
+                          <span className="min-w-6 text-center text-sm font-semibold tabular-nums">{partQuantity}</span>
+                          <button type="button" aria-label={`Increase quantity for ${choice}`}
+                            disabled={nativityQuantity >= available}
+                            onClick={() => setNativityQuantities((current) => ({ ...current, [choice]: partQuantity + 1 }))}
+                            className="p-2 hover:bg-muted disabled:opacity-40">
+                            <Plus className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                  <div className="flex justify-end pt-2">
+                    <Button type="button" variant="outline" size="sm" className="rounded-xl"
+                      disabled={nativityQuantity === 0} onClick={() => setNativityQuantities({})}>
+                      Clear all
+                    </Button>
+                  </div>
+                </fieldset>
+              )}
+
               <div className="mx-auto mb-10 w-full rounded-3xl border border-border/50 bg-background p-6 sm:w-[calc(100%_-_1in)]">
                 {(product.options ?? []).map((option) => (
                   <div key={option.name} className="mb-6">
@@ -298,40 +365,45 @@ export default function ProductDetail() {
                     </div>
                   </div>
                 ))}
-                <div className="flex items-center gap-4 mb-6">
-                  <div className="font-bold text-foreground">Quantity:</div>
-                  <div className="flex items-center bg-white rounded-xl border border-border overflow-hidden shadow-sm">
-                    <button
-                      disabled={available === 0}
-                      onClick={() => setQuantity(Math.max(1, selectedQuantity - 1))}
-                      className="px-4 py-3 hover:bg-muted text-foreground transition-colors"
-                    >
-                      <Minus className="h-4 w-4" />
-                    </button>
-                    <div className="w-12 text-center font-bold text-lg">{selectedQuantity}</div>
-                    <button
-                      disabled={selectedQuantity >= available}
-                      onClick={() => setQuantity(selectedQuantity + 1)}
-                      className="px-4 py-3 hover:bg-muted text-foreground transition-colors"
-                    >
-                      <Plus className="h-4 w-4" />
-                    </button>
+                {!isNativity && (
+                  <div className="flex items-center gap-4 mb-6">
+                    <div className="font-bold text-foreground">Quantity:</div>
+                    <div className="flex items-center bg-white rounded-xl border border-border overflow-hidden shadow-sm">
+                      <button
+                        disabled={available === 0}
+                        onClick={() => setQuantity(Math.max(1, selectedQuantity - 1))}
+                        className="px-4 py-3 hover:bg-muted text-foreground transition-colors"
+                      >
+                        <Minus className="h-4 w-4" />
+                      </button>
+                      <div className="w-12 text-center font-bold text-lg">{selectedQuantity}</div>
+                      <button
+                        disabled={selectedQuantity >= available}
+                        onClick={() => setQuantity(selectedQuantity + 1)}
+                        className="px-4 py-3 hover:bg-muted text-foreground transition-colors"
+                      >
+                        <Plus className="h-4 w-4" />
+                      </button>
+                    </div>
                   </div>
-                </div>
+                )}
+
+                {isNativity && (
+                  <div role="status" className="mb-4 flex items-center justify-between gap-4 border-t border-border pt-3 font-semibold">
+                    <span>Total</span>
+                    <span className="tabular-nums">${(nativityTotal / 100).toFixed(2)}</span>
+                  </div>
+                )}
 
                 <Button
                   onClick={handleAddToCart}
                   size="lg"
-                  disabled={available === 0}
+                  disabled={!canAddToCart}
                   className="w-full rounded-2xl h-16 border-[#2D9950] bg-[#2D9950] text-lg font-bold text-white shadow-lg shadow-[#2D9950]/25 hover:-translate-y-1 focus-visible:ring-[#2D9950] transition-all"
                 >
                   <ShoppingCart className="mr-2 h-5 w-5" /> Add to Cart
                 </Button>
               </div>
-
-              <p className="mb-4 text-sm font-semibold">
-                <StockLabel product={product} />
-              </p>
 
             </div>
           </div>

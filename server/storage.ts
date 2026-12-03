@@ -1,3 +1,4 @@
+import { nativitySelectionPrice, NATIVITY_OPTION_NAME, NATIVITY_PRODUCT_ID } from "@shared/nativity";
 import { DEFAULT_INVOICE_TERMS_DAYS, invoiceNumberSchema, invoiceTermsSchema, type InvoiceTerms } from "@shared/invoice-terms";
 import { randomUUID } from "crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -459,17 +460,19 @@ export class DynamoStorage implements IStorage {
           throw new OrderRequestError(`Choose a ${option.name} for ${product.name}`);
         }
       }
+      let unitPrice = product.price;
       for (const pick of selected) {
         const option = (product.options ?? []).find((entry) => entry.name === pick.name);
+        if (!option && product.id === NATIVITY_PRODUCT_ID && pick.name === NATIVITY_OPTION_NAME) {
+          const selectionPrice = nativitySelectionPrice(product, pick.choice);
+          if (selectionPrice === undefined) throw new OrderRequestError("A selected Nativity part is unavailable. Please update your cart.");
+          unitPrice += selectionPrice - product.price;
+          continue;
+        }
         if (!option || !option.choices.some((choice) => choice.label === pick.choice)) {
           throw new OrderRequestError(`That option is unavailable for ${product.name}.`);
         }
-      }
-      let unitPrice = product.price;
-      for (const pick of selected) {
-        const option = product.options?.find((entry) => entry.name === pick.name);
-        const choice = option?.choices.find((entry) => entry.label === pick.choice);
-        unitPrice += choice?.priceDelta ?? 0;
+        unitPrice += option.choices.find((choice) => choice.label === pick.choice)?.priceDelta ?? 0;
       }
       merchandise += unitPrice * requested.quantity;
       lines.push({

@@ -1,5 +1,6 @@
 import { StockLabel } from "@/components/StockLabel";
 import { Link } from "wouter";
+import { NATIVITY_PRODUCT_ID } from "@shared/nativity";
 import { type Product } from "@shared/schema";
 import { Button } from "@/components/ui/button";
 import { remainingStock, useCart } from "@/hooks/use-cart";
@@ -12,9 +13,10 @@ export function ProductCard({ product, index = 0, showCategoryBadge = true }: { 
   const available = useCart((state) => remainingStock(state.items, product));
 
   const primaryImage = product.imageUrls?.[0] ?? "";
+  const hasOptions = product.id === NATIVITY_PRODUCT_ID || (product.options ?? []).length > 0;
 
   const handleAddToCart = (e: React.MouseEvent) => {
-    if ((product.options ?? []).length > 0) return;
+    if (hasOptions) return;
     e.preventDefault();
     addItem(product);
   };
@@ -83,7 +85,7 @@ export function ProductCard({ product, index = 0, showCategoryBadge = true }: { 
               <Button
                 onClick={handleAddToCart}
                 size="icon"
-                aria-label={`Add ${product.name} to cart`}
+                aria-label={hasOptions ? `Choose options for ${product.name}` : `Add ${product.name} to cart`}
                 disabled={available === 0}
                 className="rounded-2xl h-10 w-10 border-2 border-border bg-white text-foreground shadow-sm transition-all hover:border-green-800/50 hover:bg-white hover:text-green-800 hover:shadow-md"
               >

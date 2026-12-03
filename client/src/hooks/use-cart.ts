@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { NATIVITY_OPTION_NAME, NATIVITY_PRODUCT_ID, nativitySelectionPrice } from '@shared/nativity';
 import { persist } from 'zustand/middleware';
 import { getProductStockStatus, type Product, type SelectedOption } from '@shared/schema';
 
@@ -17,6 +18,10 @@ export function unitPrice(product: Product, options: SelectedOption[] = []): num
   let price = product.price;
   for (const selected of options) {
     const group = product.options?.find((option) => option.name === selected.name);
+    if (!group && product.id === NATIVITY_PRODUCT_ID && selected.name === NATIVITY_OPTION_NAME) {
+      price += (nativitySelectionPrice(product, selected.choice) ?? product.price) - product.price;
+      continue;
+    }
     const choice = group?.choices.find((entry) => entry.label === selected.choice);
     price += choice?.priceDelta ?? 0;
   }

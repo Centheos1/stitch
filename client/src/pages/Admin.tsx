@@ -1,3 +1,4 @@
+import { NATIVITY_PARTS, NATIVITY_PRODUCT_ID, nativityPricesSchema } from "@shared/nativity";
 import { InvoiceSettings } from "@/components/admin/InvoiceSettings";
 import type { InvoiceDraft } from "@/components/admin/payment-invoice";
 import { useAdminProducts, useCreateProduct, useUpdateProduct, useDeleteProduct } from "@/hooks/use-products";
@@ -1027,6 +1028,7 @@ function AdminPortal() {
   const [noteDraft, setNoteDraft] = useState("");
   const [noteKind, setNoteKind] = useState<AdminNote["kind"]>("note");
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
+  const [nativityPriceDraft, setNativityPriceDraft] = useState<Record<string, string>>({});
   const [optionDraft, setOptionDraft] = useState<{ name: string; choices: { label: string; priceStr: string }[] }[]>([]);
 
   useEffect(() => {
@@ -1131,6 +1133,7 @@ function AdminPortal() {
       stockQuantityStr: "0",
     });
     setOptionDraft([]);
+    setNativityPriceDraft({});
     setIsOpen(true);
   };
 
@@ -1158,6 +1161,10 @@ function AdminPortal() {
       stockMode: product.stockMode ?? (product.stockAvailable === "Made to order" ? "made_to_order" : "tracked"),
       stockQuantityStr: String(product.stockQuantity ?? 0),
     });
+    setNativityPriceDraft(Object.fromEntries(NATIVITY_PARTS.map((part) => {
+      const price = product.nativityPrices?.[part];
+      return [part, price === undefined ? "" : (price / 100).toFixed(2)];
+    })));
     setOptionDraft((product.options ?? []).map((option) => ({
       name: option.name,
       choices: option.choices.map((choice) => ({
@@ -1186,6 +1193,17 @@ function AdminPortal() {
           priceDelta: Math.round((Number(choice.priceStr) || 0) * 100),
         })),
       }));
+    const nativityPrices = nativityPricesSchema.safeParse(Object.fromEntries(
+      NATIVITY_PARTS.flatMap((part) => {
+        const value = nativityPriceDraft[part]?.trim();
+        if (!value) return [];
+        return [[part, /^\d+(\.\d{1,2})?$/.test(value) ? Math.round(Number(value) * 100) : NaN]];
+      }),
+    ));
+    if (editingId === NATIVITY_PRODUCT_ID && !nativityPrices.success) {
+      setProductSaveError("Enter valid prices for the Nativity parts, or leave unavailable parts blank.");
+      return;
+    }
     const payload = {
       name: data.name,
       description: data.description,
@@ -1199,6 +1217,7 @@ function AdminPortal() {
       } : null,
       timeToMake: data.timeToMake,
       price,
+      ...(editingId === NATIVITY_PRODUCT_ID && nativityPrices.success ? { nativityPrices: nativityPrices.data } : {}),
       category: data.category,
       imageUrls: data.imageUrls,
       imageBackgroundColor: data.imageBackgroundColor,
@@ -1329,8 +1348,22 @@ function AdminPortal() {
                     ))}
                   </div>
                   <FormField control={form.control} name="priceStr" render={({ field }) => (
-                    <FormItem><FormLabel>Price ($)</FormLabel><FormControl><Input className="rounded-xl" placeholder="19.99" {...field} /></FormControl><FormMessage /></FormItem>
+                    <FormItem><FormLabel>{editingId === NATIVITY_PRODUCT_ID ? "Whole scene price ($)" : "Price ($)"}</FormLabel><FormControl><Input className="rounded-xl" placeholder="19.99" {...field} /></FormControl><FormMessage /></FormItem>
                   )} />
+                  {editingId === NATIVITY_PRODUCT_ID && (
+                    <fieldset className="space-y-3">
+                      <legend className="text-sm font-semibold">Nativity part prices (AUD)</legend>
+                      <p className="text-sm text-muted-foreground">Leave a price blank to make that part unavailable.</p>
+                      {NATIVITY_PARTS.map((part) => (
+                        <label key={part} className="flex items-center justify-between gap-3 text-sm">
+                          {part}
+                          <Input className="w-28 rounded-xl" inputMode="decimal" placeholder="0.00"
+                            value={nativityPriceDraft[part] ?? ""}
+                            onChange={(event) => setNativityPriceDraft((current) => ({ ...current, [part]: event.target.value }))} />
+                        </label>
+                      ))}
+                    </fieldset>
+                  )}
                   <FormField control={form.control} name="imageBackgroundColor" render={({ field }) => (
                     <FormItem>
                       <FormLabel>Image background colour</FormLabel>
