@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { nativityPricesSchema } from "./nativity";
+import { nativityPricesSchema, nativityShopPriceSchema } from "./nativity";
 
 export const productChoiceSchema = z.object({
   label: z.string().min(1),
@@ -72,6 +72,7 @@ export const productSchema = z.object({
   timeToMake: z.string().trim().max(100).optional(),
   price: z.number().int(), // in cents
   nativityPrices: nativityPricesSchema.optional(),
+  nativityShopPrice: nativityShopPriceSchema.optional(),
   category: z.string().min(1),
   imageUrls: z.array(z.string()),
   imageBackgroundColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(), // older products may not have it; UI falls back to #ffffff

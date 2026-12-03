@@ -3,7 +3,7 @@ import { useRoute } from "wouter";
 import { useProduct } from "@/hooks/use-products";
 import { remainingStock, unitPrice, useCart } from "@/hooks/use-cart";
 import { type SelectedOption } from "@shared/schema";
-import { NATIVITY_CHOICES, NATIVITY_OPTION_NAME, NATIVITY_PRODUCT_ID, nativityChoicePrice } from "@shared/nativity";
+import { formatNativityShopPrice, NATIVITY_CHOICES, NATIVITY_OPTION_NAME, NATIVITY_PRODUCT_ID, nativityChoicePrice } from "@shared/nativity";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { useState, useRef, useCallback, useEffect } from "react";
@@ -158,7 +158,7 @@ export default function ProductDetail() {
   const available = remainingStock(cartItems, product);
   const selectedQuantity = Math.min(quantity, Math.max(1, available));
   const isNativity = product.id === NATIVITY_PRODUCT_ID;
-  const price = unitPrice(product, chosen);
+  const displayPrice = isNativity ? formatNativityShopPrice(product) : `$${(unitPrice(product, chosen) / 100).toFixed(2)}`;
   const nativityParts = isNativity ? NATIVITY_CHOICES.map((choice) => {
     const options = [...chosen, { name: NATIVITY_OPTION_NAME, choice }];
     const partPrice = nativityChoicePrice(product, choice) === undefined ? undefined : unitPrice(product, options);
@@ -261,7 +261,7 @@ export default function ProductDetail() {
               </h1>
 
               <div className="font-display text-4xl font-bold text-black mb-6">
-                ${(price / 100).toFixed(2)}
+                {displayPrice}
               </div>
 
               {product.description && (

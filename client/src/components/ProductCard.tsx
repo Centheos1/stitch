@@ -1,6 +1,6 @@
 import { StockLabel } from "@/components/StockLabel";
 import { Link } from "wouter";
-import { NATIVITY_PRODUCT_ID } from "@shared/nativity";
+import { formatNativityShopPrice, NATIVITY_PRODUCT_ID } from "@shared/nativity";
 import { type Product } from "@shared/schema";
 import { Button } from "@/components/ui/button";
 import { remainingStock, useCart } from "@/hooks/use-cart";
@@ -13,6 +13,9 @@ export function ProductCard({ product, index = 0, showCategoryBadge = true }: { 
   const available = useCart((state) => remainingStock(state.items, product));
 
   const primaryImage = product.imageUrls?.[0] ?? "";
+  const displayPrice = product.id === NATIVITY_PRODUCT_ID
+    ? formatNativityShopPrice(product)
+    : `$${(product.price / 100).toFixed(2)}`;
   const hasOptions = product.id === NATIVITY_PRODUCT_ID || (product.options ?? []).length > 0;
 
   const handleAddToCart = (e: React.MouseEvent) => {
@@ -80,7 +83,7 @@ export function ProductCard({ product, index = 0, showCategoryBadge = true }: { 
 
             <div className="flex items-center justify-between mt-auto">
               <span className="font-display font-bold text-2xl text-foreground">
-                ${(product.price / 100).toFixed(2)}
+                {displayPrice}
               </span>
               <Button
                 onClick={handleAddToCart}

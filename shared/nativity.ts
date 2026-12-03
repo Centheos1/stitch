@@ -12,9 +12,21 @@ export const NATIVITY_PARTS = [
 export const NATIVITY_CHOICES = ["Whole scene", ...NATIVITY_PARTS] as const;
 export const NATIVITY_CHOICE_SEPARATOR = " + ";
 export const nativityPricesSchema = z.partialRecord(z.enum(NATIVITY_PARTS), z.number().int().nonnegative());
+export const nativityShopPriceSchema = z.object({
+  min: z.number().int().nonnegative(),
+  max: z.number().int().nonnegative().optional(),
+}).refine(({ min, max }) => max === undefined || max >= min, "The upper price must be at least the lower price.");
+
 export type NativityPrices = z.infer<typeof nativityPricesSchema>;
 
 type NativityProduct = { price: number; nativityPrices?: NativityPrices };
+
+export function formatNativityShopPrice(product: { price: number; nativityShopPrice?: z.infer<typeof nativityShopPriceSchema> }): string {
+  const minimum = product.nativityShopPrice?.min ?? product.price;
+  const maximum = product.nativityShopPrice?.max;
+  const lower = `$${(minimum / 100).toFixed(2)}`;
+  return maximum === undefined ? lower : `${lower}–$${(maximum / 100).toFixed(2)}`;
+}
 
 export function nativityChoicePrice(product: NativityProduct, choice: (typeof NATIVITY_CHOICES)[number]) {
   return choice === "Whole scene" ? product.price : product.nativityPrices?.[choice];
