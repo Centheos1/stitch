@@ -194,21 +194,22 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
         setError("Attachments must be 10 MB or smaller.");
         continue;
       }
-      const target = await readJson<{ uploadUrl: string; key: string; filename: string }>("/api/admin/mail/upload-url", "POST", {
+      const query = new URLSearchParams({
         filename: file.name,
         contentType: file.type || "application/octet-stream",
-        size: file.size,
       });
-      const uploaded = await fetch(target.uploadUrl, {
-        method: "PUT",
-        headers: { "Content-Type": file.type || "application/octet-stream" },
+      const uploaded = await fetch(`/api/admin/mail/uploads?${query}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream" },
         body: file,
       });
       if (!uploaded.ok) {
-        setError("The attachment was not uploaded.");
+        const failure = await uploaded.json().catch(() => null);
+        setError(failure?.message ?? "The attachment was not uploaded.");
         continue;
       }
-      setFiles((current) => [...current, { key: target.key, filename: target.filename, contentType: file.type || "application/octet-stream" }]);
+      const attachment: PendingFile = await uploaded.json();
+      setFiles((current) => [...current, attachment]);
     }
   };
 

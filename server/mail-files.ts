@@ -70,17 +70,18 @@ export async function signedGet(key: string): Promise<string> {
   return getSignedUrl(client, new GetObjectCommand({ Bucket: bucket, Key: key }), { expiresIn: 900 });
 }
 
-export async function createOutgoingUpload(contentType: string, filename: string): Promise<{ uploadUrl: string; key: string; filename: string }> {
+export async function storeOutgoingUpload(contentType: string, filename: string, body: Buffer): Promise<Pick<MailAttachment, "key" | "filename" | "contentType">> {
   if (!bucket) throw new Error("Mail storage is not configured");
   if (!/^[\w.+-]+\/[\w.+-]+$/.test(contentType)) throw new Error("That file type is not supported");
   const safeName = filename.split(/[/\\]/).pop()?.replace(/[^\w.\- ()]/g, "_").slice(0, 120) || "attachment";
   const key = `outgoing/${randomUUID()}`;
-  const uploadUrl = await getSignedUrl(client, new PutObjectCommand({
+  await client.send(new PutObjectCommand({
     Bucket: bucket,
     Key: key,
     ContentType: contentType,
-  }), { expiresIn: 300 });
-  return { uploadUrl, key, filename: safeName };
+    Body: body,
+  }));
+  return { key, filename: safeName, contentType };
 }
 
 export function objectKeys(message: { htmlKey?: string; rawKey?: string; attachments?: MailAttachment[] }): string[] {

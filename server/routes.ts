@@ -1,5 +1,5 @@
 import { invoiceTermsSchema } from "@shared/invoice-terms";
-import type { Express } from "express";
+import { raw, type Express } from "express";
 import type { Server } from "http";
 import { OrderRequestError, storage } from "./storage";
 import { api, orderQuoteInput } from "@shared/routes";
@@ -7,7 +7,7 @@ import { z } from "zod";
 import { createImageUpload } from "./images";
 import { changePassword, login, logout, requireAdmin } from "./auth";
 import { deliver, MAIL_FROM, replyAddress, textToHtml } from "./mail";
-import { putHtml, readBytes, createOutgoingUpload, deleteObjects } from "./mail-files";
+import { putHtml, readBytes, storeOutgoingUpload, deleteObjects } from "./mail-files";
 import { MailInputError, messageHtml, removeThread, saveContactMessage, sendInboxMail } from "./inbox";
 import { mailboxSchema, shippingSettingsSchema, type OrderMessage } from "@shared/schema";
 import { randomUUID } from "crypto";
@@ -348,21 +348,29 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/admin/mail/upload-url", requireAdmin, async (req, res) => {
-    try {
-      const contentType = typeof req.body?.contentType === "string" ? req.body.contentType : "";
-      const filename = typeof req.body?.filename === "string" ? req.body.filename : "attachment";
-      const size = Number(req.body?.size);
-      if (!Number.isFinite(size) || size < 1 || size > 10 * 1024 * 1024) {
-        return res.status(400).json({ message: "Attachments must be 10 MB or smaller." });
+  const parseMailUpload = raw({ type: "application/octet-stream", limit: "10mb", inflate: false });
+  app.post("/api/admin/mail/uploads", requireAdmin, (req, res, next) => {
+    parseMailUpload(req, res, (err) => {
+      if (!err) return next();
+      if (err.status === 413) {
+        return res.status(413).json({ message: "Attachments must be 10 MB or smaller." });
       }
-      res.json(await createOutgoingUpload(contentType, filename));
+      res.status(400).json({ message: "Could not read the attachment." });
+    });
+  }, async (req, res) => {
+    try {
+      if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+        return res.status(400).json({ message: "Choose a non-empty attachment." });
+      }
+      const contentType = String(req.query.contentType ?? "application/octet-stream");
+      const filename = String(req.query.filename ?? "attachment");
+      res.status(201).json(await storeOutgoingUpload(contentType, filename, req.body));
     } catch (err) {
       if (err instanceof Error && err.message === "That file type is not supported") {
         return res.status(400).json({ message: err.message });
       }
-      logError("Prepare mail upload", err);
-      res.status(500).json({ message: "Could not prepare the attachment upload." });
+      logError("Upload mail attachment", err);
+      res.status(500).json({ message: "Could not save the attachment to mail storage." });
     }
   });
 
