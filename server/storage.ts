@@ -343,13 +343,17 @@ export class DynamoStorage implements IStorage {
     return Item ? invoiceTermsSchema.parse(Item) : { days: DEFAULT_INVOICE_TERMS_DAYS };
   }
 
-  async setInvoiceTerms({ days, paymentDetails }: InvoiceTerms): Promise<InvoiceTerms> {
-    const values = { ":days": days, ...(paymentDetails === undefined ? {} : { ":details": paymentDetails }) };
+  async setInvoiceTerms({ days, paymentDetails, accountName }: InvoiceTerms): Promise<InvoiceTerms> {
+    const settings: Record<string, string | number> = { days };
+    if (paymentDetails !== undefined) settings.paymentDetails = paymentDetails;
+    if (accountName !== undefined) settings.accountName = accountName;
+    const entries = Object.entries(settings);
     const { Attributes } = await doc.send(new UpdateCommand({
       TableName: tableName,
       Key: invoiceTermsKey,
-      UpdateExpression: paymentDetails === undefined ? "SET days = :days" : "SET days = :days, paymentDetails = :details",
-      ExpressionAttributeValues: values,
+      UpdateExpression: `SET ${entries.map(([name]) => `#${name} = :${name}`).join(", ")}`,
+      ExpressionAttributeNames: Object.fromEntries(entries.map(([name]) => [`#${name}`, name])),
+      ExpressionAttributeValues: Object.fromEntries(entries.map(([name, value]) => [`:${name}`, value])),
       ReturnValues: "ALL_NEW",
     }));
     return invoiceTermsSchema.parse(Attributes);

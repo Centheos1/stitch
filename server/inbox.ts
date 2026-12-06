@@ -1,9 +1,9 @@
-import { invoicePaymentDue } from "@shared/invoice-terms";
+import { INVOICE_PAYMENT_PLACEHOLDER, invoicePaymentDue } from "@shared/invoice-terms";
 import { INVOICE_LOGO_HTML, STITCH_LOGO_URL, isPaymentInvoice } from "@shared/branding";
 import { randomUUID } from "crypto";
 import { INBOX_FROM_ADDRESSES, PROBLEM_REPORT_SUBJECT, type MailAttachment, type OrderMessage } from "@shared/schema";
 import { deliver, makeMessageId, textToHtml } from "./mail";
-import { copyObject, deleteObjects, describeObject, objectKeys, putHtml, readBytes, readHtml } from "./mail-files";
+import { copyObject, deleteObjects, describeObject, objectKeys, putHtml, readBytes, readHtml, storeOutgoingUpload } from "./mail-files";
 import { htmlToText, renderMailHtml, sanitizeMailHtml } from "./mail-html";
 import { storage } from "./storage";
 
@@ -94,9 +94,11 @@ export async function sendInboxMail(input: {
   threadId?: string;
   mode?: string;
   invoiceOrderId?: string;
+  invoiceHtml?: string;
   attachments?: { key: string; filename: string; contentType: string }[];
 }): Promise<{ threadId: string; message: OrderMessage }> {
-  if (input.invoiceOrderId && ((input.mode ?? "new") !== "new" || !await storage.getReservedInvoiceNumber(input.invoiceOrderId))) {
+  const invoiceNumber = input.invoiceOrderId && await storage.getReservedInvoiceNumber(input.invoiceOrderId);
+  if (input.invoiceOrderId && ((input.mode ?? "new") !== "new" || !invoiceNumber)) {
     throw new MailInputError("Reopen the invoice from its order before sending.");
   }
   const from = assertFrom(input.from);
@@ -104,7 +106,25 @@ export async function sendInboxMail(input: {
   const cc = parseAddressList(input.cc ?? "");
   const bcc = parseAddressList(input.bcc ?? "");
   if (to.length === 0) throw new MailInputError("Add a recipient.");
+  if (input.invoiceOrderId) {
+    const bundle = await storage.getOrder(input.invoiceOrderId);
+    if (!bundle || to.length !== 1 || to[0] !== bundle.order.email.trim().toLowerCase()) {
+      throw new MailInputError("The email address in To must match the invoice.");
+    }
+  }
   if (to.length + cc.length + bcc.length > 20) throw new MailInputError("Too many recipients.");
+  let invoiceContent: Buffer | undefined;
+  if (invoiceNumber && input.invoiceHtml !== undefined) {
+    const terms = await storage.getInvoiceTerms();
+    const invoiceHtml = sanitizeMailHtml(input.invoiceHtml.replace(
+      /<span data-invoice-due="true">[^<]*<\/span>/g, invoicePaymentDue(terms.days),
+    ));
+    const invoiceText = htmlToText(invoiceHtml);
+    if (!invoiceText.trim() || invoiceText.includes(INVOICE_PAYMENT_PLACEHOLDER)) {
+      throw new MailInputError("Complete the invoice and its payment details before sending.");
+    }
+    invoiceContent = Buffer.from(`<!doctype html><html lang="en-AU"><head><meta charset="utf-8"><title>STITCH invoice ${invoiceNumber}</title></head><body>${invoiceHtml}</body></html>`);
+  }
   let draftHtml = (input.html ?? "").trim();
   const dueDateMarker = /<span data-invoice-due="true">[^<]*<\/span>/g;
   const hasDueDate = draftHtml.includes('<span data-invoice-due="true">');
@@ -114,7 +134,7 @@ export async function sendInboxMail(input: {
   }
   const writtenHtml = sanitizeMailHtml(draftHtml);
   const writtenText = ((hasDueDate ? htmlToText(writtenHtml) : input.text) || htmlToText(writtenHtml)).trim();
-  if (!writtenText && !writtenHtml) throw new MailInputError("Write a message first.");
+  if (!writtenText && !writtenHtml && !invoiceContent) throw new MailInputError("Write a message first.");
 
   const mode = input.mode === "reply" || input.mode === "replyAll" || input.mode === "forward" ? input.mode : "new";
   let threadId = input.threadId?.trim() || "";
@@ -187,8 +207,12 @@ export async function sendInboxMail(input: {
     await copyObject(file.key, key);
     copies.push({ ...file, id, key });
   }
-  if (copies.reduce((sum, file) => sum + file.size, 0) > 10 * 1024 * 1024) {
+  if (copies.reduce((sum, file) => sum + file.size, invoiceContent?.length ?? 0) > 10 * 1024 * 1024) {
     throw new MailInputError("Attachments must be 10 MB or smaller.");
+  }
+  if (invoiceContent) {
+    const invoiceFile = await storeOutgoingUpload("text/html", `STITCH-invoice-${invoiceNumber}.html`, invoiceContent);
+    copies.push({ ...invoiceFile, id: randomUUID(), size: invoiceContent.length });
   }
   const payload = await Promise.all(copies.map(async (file) => ({
     filename: file.filename,

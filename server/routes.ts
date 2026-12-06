@@ -336,6 +336,7 @@ export async function registerRoutes(
         text: typeof req.body?.text === "string" ? req.body.text : "",
         threadId: typeof req.body?.threadId === "string" ? req.body.threadId : "",
         mode: typeof req.body?.mode === "string" ? req.body.mode : "new",
+        invoiceHtml: typeof req.body?.invoiceHtml === "string" ? req.body.invoiceHtml : undefined,
         invoiceOrderId: typeof req.body?.invoiceOrderId === "string" ? req.body.invoiceOrderId : undefined,
         attachments: Array.isArray(req.body?.attachments) ? req.body.attachments : [],
       });

@@ -1,11 +1,12 @@
-import { INVOICE_PAYMENT_PLACEHOLDER, type InvoiceDraft } from "./payment-invoice";
+import { INVOICE_PAYMENT_PLACEHOLDER, invoiceDraftSettingsSchema } from "@shared/invoice-terms";
+import { createInvoiceDraft, type InvoiceDraft } from "./payment-invoice";
 import { INVOICE_LOGO_HTML, STITCH_LOGO_URL, isPaymentInvoice } from "@shared/branding";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { apiRequest } from "@/lib/queryClient";
-import { getThreadMailbox, INBOX_FROM_ADDRESSES, PROBLEM_REPORT_SUBJECT, type Mailbox, type MailThread, type Order, type OrderMessage } from "@shared/schema";
+import { getThreadMailbox, INBOX_FROM_ADDRESSES, PROBLEM_REPORT_SUBJECT, type Mailbox, type MailThread, type Order, type OrderItem, type OrderMessage } from "@shared/schema";
 import { AttachmentList, MailBody } from "@/components/admin/MailBody";
 import { Loader2, Paperclip, Send, X } from "lucide-react";
 
@@ -38,9 +39,11 @@ function errorText(err: unknown): string {
   }
 }
 
-function Editor({ initialHtml, focusOnMount, onChange }: {
+function Editor({ initialHtml, focusOnMount, onChange, invoiceAction, label = "Message" }: {
   initialHtml?: string;
+  label?: string;
   focusOnMount: boolean;
+  invoiceAction?: React.ReactNode;
   onChange: (html: string, text: string) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -78,13 +81,14 @@ function Editor({ initialHtml, focusOnMount, onChange }: {
           if (url) run("createLink", url);
         }}>Link</Button>
         <Button type="button" size="sm" variant="outline" className="rounded-xl" onClick={() => updateMessage(true)}>Add STITCH logo</Button>
+        {invoiceAction}
       </div>
       <div
         ref={ref}
         dangerouslySetInnerHTML={initialContent.current}
         contentEditable
         role="textbox"
-        aria-label="Message"
+        aria-label={label}
         aria-multiline="true"
         data-placeholder="Write your message…"
         className="min-h-36 break-words p-4 text-sm outline-none empty:before:pointer-events-none empty:before:text-muted-foreground empty:before:content-[attr(data-placeholder)] [&_ul]:list-disc [&_ol]:list-decimal [&_ul]:pl-6 [&_ol]:pl-6"
@@ -108,6 +112,9 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
   const [bundle, setBundle] = useState<ThreadBundle | null>(null);
   const [composing, setComposing] = useState(Boolean(initialInvoice));
   const [invoice, setInvoice] = useState(initialInvoice);
+  const [matchingOrders, setMatchingOrders] = useState<Order[]>([]);
+  const [loadingInvoice, setLoadingInvoice] = useState(false);
+  const invoiceRequest = useRef(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [sending, setSending] = useState(false);
@@ -117,8 +124,9 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
   const [bcc, setBcc] = useState("");
   const [showCopyFields, setShowCopyFields] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
-  const [subject, setSubject] = useState(initialInvoice?.subject ?? "");
-  const [html, setHtml] = useState(initialInvoice?.html ?? "");
+  const [subject, setSubject] = useState("");
+  const [html, setHtml] = useState("");
+  const [invoiceHtml, setInvoiceHtml] = useState(initialInvoice?.html ?? "");
   const [text, setText] = useState("");
   const [files, setFiles] = useState<PendingFile[]>([]);
   const [mode, setMode] = useState<"new" | "reply" | "replyAll" | "forward">("new");
@@ -162,6 +170,10 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
 
   const resetComposer = () => {
     setInvoice(undefined);
+    setInvoiceHtml("");
+    invoiceRequest.current++;
+    setMatchingOrders([]);
+    setLoadingInvoice(false);
     setTo("");
     setCc("");
     setBcc("");
@@ -218,8 +230,51 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
     await apiRequest("DELETE", "/api/admin/mail/uploads", { key }).catch(() => undefined);
   };
 
+  const addInvoice = async (selectedOrder?: Order) => {
+    const recipient = to.trim().toLowerCase();
+    if (!/^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(recipient)) {
+      setError("Enter one customer email address in To to find their invoice.");
+      return;
+    }
+    const request = ++invoiceRequest.current;
+    setLoadingInvoice(true);
+    setError("");
+    try {
+      const matches = selectedOrder ? [selectedOrder] : (await readJson<Order[]>("/api/admin/orders"))
+        .filter((order) => order.email.trim().toLowerCase() === recipient);
+      if (request !== invoiceRequest.current) return;
+      setMatchingOrders(matches.length > 1 ? matches : []);
+      if (matches.length === 0) {
+        setError("No orders match the email address in To.");
+        return;
+      }
+      if (matches.length > 1) return;
+
+      const path = `/api/admin/orders/${encodeURIComponent(matches[0].id)}`;
+      const bundle = await readJson<{ order: Order; items: OrderItem[] }>(path);
+      if (request !== invoiceRequest.current) return;
+      if (bundle.order.email.trim().toLowerCase() !== recipient) {
+        setError("This invoice does not match the email address in To.");
+        return;
+      }
+      const terms = invoiceDraftSettingsSchema.parse(await readJson(`${path}/invoice-draft`, "POST"));
+      if (request !== invoiceRequest.current) return;
+      const draft = createInvoiceDraft(bundle.order, bundle.items, terms);
+      setInvoice(draft);
+      setInvoiceHtml(draft.html);
+    } catch (err) {
+      if (request === invoiceRequest.current) setError(errorText(err));
+    } finally {
+      if (request === invoiceRequest.current) setLoadingInvoice(false);
+    }
+  };
+
   const send = async () => {
-    if (invoice && html.includes(INVOICE_PAYMENT_PLACEHOLDER)) {
+    if (invoice && to.trim().toLowerCase() !== invoice.to.trim().toLowerCase()) {
+      setError("The email address in To must match the invoice.");
+      return;
+    }
+    if (invoice && invoiceHtml.includes(INVOICE_PAYMENT_PLACEHOLDER)) {
       setError("Add payment details to the invoice before sending.");
       return;
     }
@@ -230,6 +285,7 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
         from, to, cc, bcc, subject, html, text, mode,
         threadId: mode === "new" ? "" : selectedId,
         invoiceOrderId: mode === "new" ? invoice?.orderId : undefined,
+        invoiceHtml: invoice ? invoiceHtml : undefined,
         attachments: files,
       });
       resetComposer();
@@ -362,7 +418,7 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
   }[mode];
 
   const closeComposer = () => {
-    if ((to || cc || bcc || subject || text.trim() || html || files.length) &&
+    if ((to || cc || bcc || subject || text.trim() || html || invoice || files.length) &&
       !window.confirm("Discard this draft?")) return false;
     for (const file of files) void removeFile(file.key);
     resetComposer();
@@ -389,7 +445,10 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
         <div className="flex items-end gap-2 sm:items-center">
           <label className="grid min-w-0 flex-1 items-center gap-1 text-sm font-medium sm:grid-cols-[4rem_1fr]">
             To
-            <Input value={to} autoFocus={mode === "new" && !invoice} onChange={(event) => setTo(event.target.value)} />
+            <Input value={to} autoFocus={mode === "new" && !invoice} disabled={loadingInvoice} onChange={(event) => {
+              setMatchingOrders([]);
+              setTo(event.target.value);
+            }} />
           </label>
           <Button type="button" size="sm" variant="ghost" aria-expanded={showCopyFields}
             onClick={() => setShowCopyFields((open) => !open)}>Cc / Bcc</Button>
@@ -408,9 +467,34 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
           Subject <Input value={subject} onChange={(event) => setSubject(event.target.value)} />
         </label>
       </div>
-      <Editor key={invoice?.subject ?? `${mode}-${selectedId ?? "new"}`} initialHtml={invoice?.html}
+      {invoice && <h3 className="text-sm font-semibold">Email message</h3>}
+      <Editor key={`${mode}-${selectedId ?? "new"}`}
+        invoiceAction={mode === "new" && !invoice && (
+          <Button type="button" size="sm" variant="outline" className="rounded-xl"
+            disabled={loadingInvoice || sending} onClick={() => void addInvoice()}>
+            {loadingInvoice ? "Finding invoice…" : "Add invoice"}
+          </Button>
+        )}
         focusOnMount={mode === "reply" || mode === "replyAll"}
         onChange={(nextHtml, nextText) => { setHtml(nextHtml); setText(nextText); }} />
+      {invoice && (
+        <section className="space-y-2" aria-label="Invoice attachment">
+          <h3 className="text-sm font-semibold">Invoice attachment · STITCH-invoice-{invoice.invoiceNumber}.html</h3>
+          <Editor key={invoice.orderId} label="Invoice content" initialHtml={invoice.html}
+            focusOnMount={false} onChange={setInvoiceHtml} />
+        </section>
+      )}
+      {matchingOrders.length > 0 && (
+        <div className="space-y-2">
+          <p className="text-sm font-medium">Choose an order for this invoice</p>
+          {matchingOrders.map((order) => (
+            <Button key={order.id} type="button" variant="outline" disabled={loadingInvoice || sending}
+              onClick={() => void addInvoice(order)}>
+              {new Date(order.createdAt).toLocaleString("en-AU")} · ${(order.totalAmount / 100).toFixed(2)} · {order.id.slice(0, 12)}
+            </Button>
+          ))}
+        </div>
+      )}
       <input ref={fileInput} type="file" multiple hidden onChange={(event) => {
         uploadFiles(event.target.files).catch((err) => setError(errorText(err)));
         event.target.value = "";
@@ -428,7 +512,14 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
         <Button type="button" variant="outline" onClick={() => fileInput.current?.click()}>
           <Paperclip className="h-4 w-4" /> Attach files
         </Button>
-        <Button type="button" disabled={sending || !to.trim()} onClick={send}>
+        <Button
+          type="button"
+          disabled={sending || loadingInvoice || !to.trim()}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " ") event.preventDefault();
+          }}
+          onClick={send}
+        >
           {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
           {sending ? "Sending…" : "Send"}
         </Button>

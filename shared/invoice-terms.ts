@@ -1,8 +1,10 @@
 import { z } from "zod";
 
+export const INVOICE_PAYMENT_PLACEHOLDER = "[Add payment details]";
 export const DEFAULT_INVOICE_TERMS_DAYS = 14;
 export const invoiceTermsSchema = z.object({
   days: z.number().int().min(0).max(365),
+  accountName: z.string().trim().max(200).regex(/^[^\r\n]*$/, "Use a single line for the account name.").optional(),
   paymentDetails: z.string().trim().max(1000, "Use at most 1,000 characters for payment details.").optional(),
 });
 export type InvoiceTerms = z.infer<typeof invoiceTermsSchema>;

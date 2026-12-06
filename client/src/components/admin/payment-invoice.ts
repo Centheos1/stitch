@@ -1,8 +1,7 @@
-import { invoiceDueHtml, type InvoiceTerms } from "@shared/invoice-terms";
+import { INVOICE_PAYMENT_PLACEHOLDER, invoiceDueHtml, type InvoiceTerms } from "@shared/invoice-terms";
 import { INVOICE_LOGO_HTML } from "@shared/branding";
 import type { Order, OrderItem } from "@shared/schema";
 
-export const INVOICE_PAYMENT_PLACEHOLDER = "[Add payment details]";
 const businessEmail = "order@stitchhandmade.shop";
 const money = new Intl.NumberFormat("en-AU", { style: "currency", currency: "AUD" });
 const date = new Intl.DateTimeFormat("en-AU", { dateStyle: "medium", timeZone: "Australia/Sydney" });
@@ -35,9 +34,20 @@ function dispatchEstimate(items: OrderItem[]): string {
   return `${days} business days after payment is received`;
 }
 
-export type InvoiceDraft = { orderId: string; to: string; subject: string; html: string };
+export type InvoiceDraft = { orderId: string; to: string; invoiceNumber: string; html: string };
 
-export function createInvoiceDraft(order: Order, items: OrderItem[], { days, paymentDetails, invoiceNumber }: InvoiceTerms & { invoiceNumber: string }): InvoiceDraft {
+export function parseInvoicePaymentDetails(paymentDetails?: string) {
+  const paymentLines = (paymentDetails ?? "").split(/\s*(BSB|(?:Acct|Account)(?:\s+(?:number|name))?)\s*:\s*/i);
+  const bankDetails = new Map<string, string>();
+  for (let index = 1; index < paymentLines.length; index += 2) {
+    const label = paymentLines[index].toLowerCase();
+    const field = label === "bsb" ? "BSB" : label.endsWith("name") ? "Acct Name" : "Acct number";
+    bankDetails.set(field, paymentLines[index + 1].trim());
+  }
+  return { bankDetails, extra: paymentLines[0].trim() };
+}
+
+export function createInvoiceDraft(order: Order, items: OrderItem[], { days, paymentDetails, accountName, invoiceNumber }: InvoiceTerms & { invoiceNumber: string }): InvoiceDraft {
   let subtotal = 0;
   const rows = items.map((item) => {
     const unitPrice = item.unitPrice ?? item.priceAtTime ?? 0;
@@ -49,15 +59,20 @@ export function createInvoiceDraft(order: Order, items: OrderItem[], { days, pay
   }).join("");
   const shipping = order.shippingAmount ?? order.totalAmount - subtotal;
   const address = escapeHtml(order.address).replace(/\r?\n/g, "<br>");
-  const paymentInstructions = paymentDetails
-    ? escapeHtml(paymentDetails).replace(/\r?\n/g, "<br>")
-    : INVOICE_PAYMENT_PLACEHOLDER;
+  const { bankDetails, extra } = parseInvoicePaymentDetails(paymentDetails);
+  if (accountName !== undefined) bankDetails.set("Acct Name", accountName);
+  const paymentInstructions = [
+    ...["BSB", "Acct number", "Acct Name"].map(
+      (field) => `${field}: ${bankDetails.get(field) || INVOICE_PAYMENT_PLACEHOLDER}`,
+    ),
+    extra,
+  ].filter(Boolean).map((line) => escapeHtml(line).replace(/\r?\n/g, "<br>")).join("<br>");
   const postcode = order.shippingPostcode ? `<br>Postcode ${escapeHtml(order.shippingPostcode)}` : "";
 
   return {
     orderId: order.id,
     to: order.email,
-    subject: `STITCH payment invoice ${invoiceNumber}`,
+    invoiceNumber,
     html: `${INVOICE_LOGO_HTML}
 <h2>STITCH — Payment Invoice</h2>
 <p><strong>Invoice number</strong> ${escapeHtml(invoiceNumber)}<br>

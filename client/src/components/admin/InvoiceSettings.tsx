@@ -1,3 +1,4 @@
+import { parseInvoicePaymentDetails } from "./payment-invoice";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { invoiceTermsSchema } from "@shared/invoice-terms";
@@ -17,17 +18,25 @@ function InvoiceTermsForm() {
   });
   const [draft, setDraft] = useState<string>();
   const [paymentDraft, setPaymentDraft] = useState<string>();
+  const [accountNameDraft, setAccountNameDraft] = useState<string>();
   const paymentDetails = paymentDraft ?? settings.data?.paymentDetails ?? "";
+  const accountName = accountNameDraft ?? settings.data?.accountName ??
+    parseInvoicePaymentDetails(paymentDetails).bankDetails.get("Acct Name") ?? "";
   const days = draft ?? settings.data?.days.toString() ?? "";
   const save = useMutation({
     mutationFn: async () => {
-      const terms = invoiceTermsSchema.parse({ days: Number(days), paymentDetails: paymentDraft });
-      return invoiceTermsSchema.parse(await (await apiRequest("PUT", path, terms)).json());
+      const terms = invoiceTermsSchema.parse({ days: Number(days), paymentDetails: paymentDraft, accountName: accountNameDraft });
+      const saved = invoiceTermsSchema.parse(await (await apiRequest("PUT", path, terms)).json());
+      if (terms.accountName !== undefined && saved.accountName !== terms.accountName) {
+        throw new Error("The server did not save the account name. Restart the local server and try again.");
+      }
+      return saved;
     },
     onSuccess: (terms) => {
       queryClient.setQueryData([path], terms);
       setDraft(undefined);
       setPaymentDraft(undefined);
+      setAccountNameDraft(undefined);
     },
   });
 
@@ -44,12 +53,17 @@ function InvoiceTermsForm() {
       <label className="block space-y-1">
         <span>Payment details</span>
         <Textarea rows={4} maxLength={1000} value={paymentDetails} disabled={save.isPending}
-          placeholder="BSB and account number, or other payment instructions"
+          placeholder={"BSB: \nAcct number: "}
           onChange={(event) => { setPaymentDraft(event.target.value); save.reset(); }} />
+      </label>
+      <label className="block space-y-1">
+        <span>Acct Name</span>
+        <Input value={accountName} maxLength={200} disabled={save.isPending}
+          onChange={(event) => { setAccountNameDraft(event.target.value); save.reset(); }} />
       </label>
       <Button type="submit" disabled={save.isPending}>Save invoice settings</Button>
       {save.isSuccess && <p role="status">Invoice settings saved.</p>}
-      {save.isError && <p role="alert">Could not save invoice settings.</p>}
+      {save.isError && <p role="alert">{save.error.message}</p>}
     </form>
   );
 }
