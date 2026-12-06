@@ -1,3 +1,4 @@
+import { registerAdminNotes } from "./admin-notes";
 import express, { type Request, Response, NextFunction } from "express";
 import { registerRoutes } from "./routes";
 import { serveStatic } from "./static";
@@ -26,6 +27,7 @@ app.use(express.json({ limit: "2mb" }));
 app.use(express.urlencoded({ extended: false }));
 
 async function start() {
+  registerAdminNotes(app);
   await registerRoutes(httpServer, app);
 
   // Unknown API paths must not fall through to the website HTML. A 200 page

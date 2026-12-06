@@ -1,3 +1,4 @@
+import { adminNoteSchema, adminNotesSchema, type AdminNote } from "@shared/admin-notes";
 import { NATIVITY_PARTS, NATIVITY_PRODUCT_ID, nativityPricesSchema, nativityShopPriceSchema } from "@shared/nativity";
 import { InvoiceSettings } from "@/components/admin/InvoiceSettings";
 import type { InvoiceDraft } from "@/components/admin/payment-invoice";
@@ -62,7 +63,6 @@ const productFormSchema = z.object({
 const DEFAULT_IMAGE_BACKGROUND_COLOR = "#ffffff";
 
 type FormValues = z.infer<typeof productFormSchema>;
-type AdminNote = { id: string; text: string; kind: "note" | "todo"; completed: boolean };
 const ADMIN_NOTES_STORAGE_KEY = "stitch-admin-notes";
 
 function errorMessage(err: unknown, fallback: string): string {
@@ -1024,7 +1024,10 @@ function AdminPortal() {
     ...notes.filter((item) => item.kind === "todo" && !item.completed),
     ...notes.filter((item) => item.kind === "note"),
   ];
-  const [notesLoaded, setNotesLoaded] = useState(false);
+  const [notesRevision, setNotesRevision] = useState<number>();
+  const [notesBusy, setNotesBusy] = useState(false);
+  const notesRequestPending = useRef(false);
+  const [notesError, setNotesError] = useState("");
   const [noteDraft, setNoteDraft] = useState("");
   const [noteKind, setNoteKind] = useState<AdminNote["kind"]>("note");
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
@@ -1032,33 +1035,83 @@ function AdminPortal() {
   const [nativityPriceDraft, setNativityPriceDraft] = useState<Record<string, string>>({});
   const [optionDraft, setOptionDraft] = useState<{ name: string; choices: { label: string; priceStr: string }[] }[]>([]);
 
-  useEffect(() => {
+  async function loadNotes() {
+    if (notesRequestPending.current) return;
+    notesRequestPending.current = true;
+    setNotesBusy(true);
+    setNotesError("");
+    setNotesRevision(undefined);
     try {
-      const saved = window.localStorage.getItem(ADMIN_NOTES_STORAGE_KEY);
-      if (saved) {
-        const parsed: unknown = JSON.parse(saved);
-        if (Array.isArray(parsed)) setNotes(parsed.filter((item): item is AdminNote =>
-          item && typeof item.id === "string" && typeof item.text === "string" &&
-          (item.kind === "note" || item.kind === "todo") && typeof item.completed === "boolean"
-        ));
+      const path = "/api/admin/notes";
+      let shared = adminNotesSchema.parse(await (await apiRequest("GET", path)).json());
+      let legacy: AdminNote[] = [];
+      try {
+        const saved: unknown = JSON.parse(localStorage.getItem(ADMIN_NOTES_STORAGE_KEY) ?? "[]");
+        if (Array.isArray(saved)) {
+          legacy = saved.flatMap((item) => {
+            const parsed = adminNoteSchema.safeParse(item);
+            return parsed.success ? [parsed.data] : [];
+          });
+        }
+      } catch {
+        // Shared notes remain available if browser storage cannot be read.
       }
+      const merged = new Map(shared.notes.map((note) => [note.id, note]));
+      for (const note of legacy) {
+        if (!merged.has(note.id)) merged.set(note.id, note);
+      }
+      if (merged.size > shared.notes.length) {
+        shared = adminNotesSchema.parse(await (await apiRequest("PUT", path, {
+          revision: shared.revision,
+          notes: [...merged.values()],
+        })).json());
+      }
+      if (legacy.length > 0) {
+        try {
+          localStorage.removeItem(ADMIN_NOTES_STORAGE_KEY);
+        } catch {
+          // A later import can safely retry by note ID.
+        }
+      }
+      setNotes(shared.notes);
+      setNotesRevision(shared.revision);
     } catch {
-      // Ignore malformed or unavailable browser storage and start with an empty list.
+      setNotesError("Could not sync notes. Reload the list to try again.");
+    } finally {
+      notesRequestPending.current = false;
+      setNotesBusy(false);
     }
-    setNotesLoaded(true);
-  }, []);
+  }
 
   useEffect(() => {
-    if (!notesLoaded) return;
+    if (notesOpen) void loadNotes();
+  }, [notesOpen]);
+
+  async function saveNotes(update: (current: AdminNote[]) => AdminNote[]) {
+    if (notesRequestPending.current || notesRevision === undefined) return false;
+    notesRequestPending.current = true;
+    setNotesBusy(true);
+    setNotesError("");
     try {
-      window.localStorage.setItem(ADMIN_NOTES_STORAGE_KEY, JSON.stringify(notes));
+      const response = await apiRequest("PUT", "/api/admin/notes", {
+        revision: notesRevision,
+        notes: update(notes),
+      });
+      const shared = adminNotesSchema.parse(await response.json());
+      setNotes(shared.notes);
+      setNotesRevision(shared.revision);
+      return true;
     } catch {
-      // Notes remain usable for this session when browser storage is unavailable.
+      setNotesError("Could not save notes. Reload the list and try again.");
+      return false;
+    } finally {
+      notesRequestPending.current = false;
+      setNotesBusy(false);
     }
-  }, [notes, notesLoaded]);
+  }
 
   function moveNote(id: string, direction: -1 | 1) {
-    setNotes((current) => {
+    void saveNotes((current) => {
       const index = current.findIndex((item) => item.id === id);
       if (index === -1) return current;
 
@@ -1076,23 +1129,18 @@ function AdminPortal() {
     });
   }
 
-  const saveNote = () => {
+  const saveNote = async () => {
     const text = noteDraft.trim();
     if (!text) return;
-    if (editingNoteId) {
-      setNotes((current) => current.map((item) => item.id === editingNoteId
+    const saved = await saveNotes((current) => editingNoteId
+      ? current.map((item) => item.id === editingNoteId
         ? { ...item, text, kind: noteKind, completed: item.kind === noteKind ? item.completed : false }
-        : item));
+        : item)
+      : [{ id: `${Date.now()}-${Math.random().toString(36).slice(2)}`, text, kind: noteKind, completed: false }, ...current]);
+    if (saved) {
       setEditingNoteId(null);
-    } else {
-      setNotes((current) => [{
-        id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
-        text,
-        kind: noteKind,
-        completed: false,
-      }, ...current]);
+      setNoteDraft("");
     }
-    setNoteDraft("");
   };
 
   const editNote = (note: AdminNote) => {
@@ -1109,7 +1157,7 @@ function AdminPortal() {
 
   const addNote = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    saveNote();
+    void saveNote();
   };
 
   const form = useForm<FormValues>({
@@ -1551,80 +1599,86 @@ function AdminPortal() {
               </Button>
             </div>
             <DialogDescription>
-              {showNotesHistory ? "Uncheck a to-do to return it to the active list." : "Keep notes and tasks for your shop. They are saved in this browser."}
+              {showNotesHistory ? "Uncheck a to-do to return it to the active list." : "Notes and to-dos are shared across the shop’s admin portals."}
             </DialogDescription>
           </DialogHeader>
-          {!showNotesHistory && <form onSubmit={addNote} className="space-y-3">
-            <Textarea
-              value={noteDraft}
-              onChange={(event) => setNoteDraft(event.target.value)}
-              placeholder={noteKind === "todo" ? "Write a task…" : "Write a note…"}
-              rows={3}
-              className="rounded-xl resize-y focus-visible:border-[#2D9950] focus-visible:ring-[#2D9950]"
-              aria-label={noteKind === "todo" ? "To-do text" : "Note text"}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-                  event.preventDefault();
-                  saveNote();
-                }
-              }}
-            />
-            <div className="flex flex-col gap-3 sm:flex-row">
-              <select
-                value={noteKind}
-                onChange={(event) => setNoteKind(event.target.value as AdminNote["kind"])}
-                className="h-10 flex-1 rounded-xl border border-input bg-background px-3 text-sm"
-                aria-label="Entry type"
-              >
-                <option value="note">Note</option>
-                <option value="todo">To-do</option>
-              </select>
-              <div className="flex gap-2">
-                {editingNoteId && <Button type="button" variant="outline" className="rounded-xl" onClick={cancelNoteEdit}>Cancel</Button>}
-                <Button type="submit" className="rounded-xl border-[#2D9950] bg-[#2D9950] text-white hover:border-[#2D9950] hover:bg-[#2D9950]" disabled={!noteDraft.trim()}>{editingNoteId ? "Save changes" : "Add"}</Button>
-              </div>
-            </div>
-          </form>}
-          <div className="max-h-[45vh] space-y-3 overflow-y-auto pr-1">
-            {orderedNotes.length === 0 ? (
-              <p className="rounded-xl border border-dashed p-6 text-center text-sm text-muted-foreground">
-                {showNotesHistory ? "Completed to-dos will appear here." : "Your notes and to-do items will appear here."}
-              </p>
-            ) : orderedNotes.map((note, index) => (
-              <div key={note.id} className="flex items-start gap-3 rounded-xl border border-border p-3">
-                {note.kind === "todo" ? (
-                  <input
-                    type="checkbox"
-                    checked={note.completed}
-                    onChange={() => setNotes((current) => current.map((item) => item.id === note.id ? { ...item, completed: !item.completed } : item))}
-                    className="mt-1 h-4 w-4 accent-green-700"
-                    aria-label={`Mark to-do ${note.completed ? "incomplete" : "complete"}`}
-                  />
-                ) : <FileText className="mt-1 h-4 w-4 shrink-0 text-muted-foreground" />}
-                <div className="min-w-0 flex-1">
-                  <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">{note.kind === "todo" ? "To-do" : "Note"}</p>
-                  <p className={`whitespace-pre-wrap break-words text-sm ${note.completed ? "text-muted-foreground line-through" : "text-foreground"}`}>{note.text}</p>
+          {notesBusy && notesRevision === undefined && <p role="status" className="text-sm">Loading shared notes…</p>}
+          {notesError && <div className="flex items-center gap-2">
+            <p role="alert" className="text-sm text-destructive">{notesError}</p>
+            <Button type="button" size="sm" variant="outline" disabled={notesBusy} onClick={() => void loadNotes()}>Reload</Button>
+          </div>}
+          <fieldset disabled={notesBusy || notesRevision === undefined} className="min-w-0 space-y-3">
+            {!showNotesHistory && <form onSubmit={addNote} className="space-y-3">
+              <Textarea
+                value={noteDraft}
+                onChange={(event) => setNoteDraft(event.target.value)}
+                placeholder={noteKind === "todo" ? "Write a task…" : "Write a note…"}
+                rows={3}
+                className="rounded-xl resize-y focus-visible:border-[#2D9950] focus-visible:ring-[#2D9950]"
+                aria-label={noteKind === "todo" ? "To-do text" : "Note text"}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    void saveNote();
+                  }
+                }}
+              />
+              <div className="flex flex-col gap-3 sm:flex-row">
+                <select
+                  value={noteKind}
+                  onChange={(event) => setNoteKind(event.target.value as AdminNote["kind"])}
+                  className="h-10 flex-1 rounded-xl border border-input bg-background px-3 text-sm"
+                  aria-label="Entry type"
+                >
+                  <option value="note">Note</option>
+                  <option value="todo">To-do</option>
+                </select>
+                <div className="flex gap-2">
+                  {editingNoteId && <Button type="button" variant="outline" className="rounded-xl" onClick={cancelNoteEdit}>Cancel</Button>}
+                  <Button type="submit" className="rounded-xl border-[#2D9950] bg-[#2D9950] text-white hover:border-[#2D9950] hover:bg-[#2D9950]" disabled={!noteDraft.trim()}>{editingNoteId ? "Save changes" : "Add"}</Button>
                 </div>
-                {!showNotesHistory && <div className="grid shrink-0 grid-cols-2 gap-1 sm:grid-cols-4">
-                  <Button type="button" variant="ghost" size="icon" className="h-8 w-8" onClick={() => moveNote(note.id, -1)} disabled={orderedNotes[index - 1]?.kind !== note.kind} aria-label={`Move ${note.kind === "todo" ? "to-do" : "note"} up`}>
-                    <ChevronUp className="h-4 w-4" />
-                  </Button>
-                  <Button type="button" variant="ghost" size="icon" className="h-8 w-8" onClick={() => moveNote(note.id, 1)} disabled={orderedNotes[index + 1]?.kind !== note.kind} aria-label={`Move ${note.kind === "todo" ? "to-do" : "note"} down`}>
-                    <ChevronDown className="h-4 w-4" />
-                  </Button>
-                  <Button type="button" variant="ghost" size="icon" className="h-8 w-8" onClick={() => editNote(note)} aria-label={`Edit ${note.kind === "todo" ? "to-do" : "note"}`}>
-                    <Edit className="h-4 w-4" />
-                  </Button>
-                  <Button type="button" variant="ghost" size="icon" className="h-8 w-8" onClick={() => {
-                    setNotes((current) => current.filter((item) => item.id !== note.id));
-                    if (editingNoteId === note.id) cancelNoteEdit();
-                  }} aria-label={`Delete ${note.kind === "todo" ? "to-do" : "note"}`}>
-                    <Trash2 className="h-4 w-4" />
-                  </Button>
-                </div>}
               </div>
-            ))}
-          </div>
+            </form>}
+            <div className="max-h-[45vh] space-y-3 overflow-y-auto pr-1">
+              {orderedNotes.length === 0 ? (
+                <p className="rounded-xl border border-dashed p-6 text-center text-sm text-muted-foreground">
+                  {showNotesHistory ? "Completed to-dos will appear here." : "Your notes and to-do items will appear here."}
+                </p>
+              ) : orderedNotes.map((note, index) => (
+                <div key={note.id} className="flex items-start gap-3 rounded-xl border border-border p-3">
+                  {note.kind === "todo" ? (
+                    <input
+                      type="checkbox"
+                      checked={note.completed}
+                      onChange={() => void saveNotes((current) => current.map((item) => item.id === note.id ? { ...item, completed: !item.completed } : item))}
+                      className="mt-1 h-4 w-4 accent-green-700"
+                      aria-label={`Mark to-do ${note.completed ? "incomplete" : "complete"}`}
+                    />
+                  ) : <FileText className="mt-1 h-4 w-4 shrink-0 text-muted-foreground" />}
+                  <div className="min-w-0 flex-1">
+                    <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">{note.kind === "todo" ? "To-do" : "Note"}</p>
+                    <p className={`whitespace-pre-wrap break-words text-sm ${note.completed ? "text-muted-foreground line-through" : "text-foreground"}`}>{note.text}</p>
+                  </div>
+                  {!showNotesHistory && <div className="grid shrink-0 grid-cols-2 gap-1 sm:grid-cols-4">
+                    <Button type="button" variant="ghost" size="icon" className="h-8 w-8" onClick={() => moveNote(note.id, -1)} disabled={orderedNotes[index - 1]?.kind !== note.kind} aria-label={`Move ${note.kind === "todo" ? "to-do" : "note"} up`}>
+                      <ChevronUp className="h-4 w-4" />
+                    </Button>
+                    <Button type="button" variant="ghost" size="icon" className="h-8 w-8" onClick={() => moveNote(note.id, 1)} disabled={orderedNotes[index + 1]?.kind !== note.kind} aria-label={`Move ${note.kind === "todo" ? "to-do" : "note"} down`}>
+                      <ChevronDown className="h-4 w-4" />
+                    </Button>
+                    <Button type="button" variant="ghost" size="icon" className="h-8 w-8" onClick={() => editNote(note)} aria-label={`Edit ${note.kind === "todo" ? "to-do" : "note"}`}>
+                      <Edit className="h-4 w-4" />
+                    </Button>
+                    <Button type="button" variant="ghost" size="icon" className="h-8 w-8" onClick={async () => {
+                      if (await saveNotes((current) => current.filter((item) => item.id !== note.id)) && editingNoteId === note.id) cancelNoteEdit();
+                    }} aria-label={`Delete ${note.kind === "todo" ? "to-do" : "note"}`}>
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  </div>}
+                </div>
+              ))}
+            </div>
+          </fieldset>
         </DialogContent>
       </Dialog>
 
