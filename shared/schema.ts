@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { nativityPricesSchema, nativityShopPriceSchema } from "./nativity";
+import { nativityMakingDaysSchema, nativityPricesSchema, nativityShopPriceSchema } from "./nativity";
 
 export const productChoiceSchema = z.object({
   label: z.string().min(1),
@@ -55,6 +55,14 @@ export const shippingSettingsSchema = z.object({
   freeDeliverySuburbs: freeDeliverySuburbsSchema.default([]),
 });
 
+export function checkoutShippingAmount(address: string, freeDeliverySuburbs: readonly string[]): number {
+  const suburb = address.match(/(?:^|,)\s*([^,]+?)\s+NSW\s*,\s*Australia\s*$/i)?.[1];
+  const normalize = (name: string) => name.trim().replace(/\s+/g, " ").toLowerCase();
+  return suburb && freeDeliverySuburbs.some((name) => normalize(name) === normalize(suburb))
+    ? 0
+    : FLAT_SHIPPING_RATE_CENTS;
+}
+
 export const shippingMeasurementsSchema = z.object({
   lengthCm: z.number().finite().positive(),
   widthCm: z.number().finite().positive(),
@@ -71,6 +79,7 @@ export const productSchema = z.object({
   shippingMeasurements: shippingMeasurementsSchema.nullish(),
   timeToMake: z.string().trim().max(100).optional(),
   price: z.number().int(), // in cents
+  nativityMakingDays: nativityMakingDaysSchema.optional(),
   nativityPrices: nativityPricesSchema.optional(),
   nativityShopPrice: nativityShopPriceSchema.optional(),
   category: z.string().min(1),

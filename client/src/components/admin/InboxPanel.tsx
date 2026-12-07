@@ -11,12 +11,12 @@ import { AttachmentList, MailBody } from "@/components/admin/MailBody";
 import { Loader2, Paperclip, Send, X } from "lucide-react";
 
 const mailboxes = { inbox: "Inbox", archive: "Archive", spam: "Spam" } as const;
-type MailAction = "archive" | "restore" | "history" | "delete";
+type MailAction = "archive" | "restore" | "history" | "spam" | "delete";
 
 function changeThread(threadId: string, action: MailAction) {
   const path = `/api/admin/inbox/${encodeURIComponent(threadId)}`;
   if (action === "delete") return readJson(path, "DELETE");
-  if (action === "history") return readJson(`${path}/history`, "POST");
+  if (action === "history" || action === "spam") return readJson(`${path}/${action}`, "POST");
   return readJson(`${path}/archive`, "POST", { archived: action === "archive" });
 }
 
@@ -326,11 +326,13 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
     setBcc("");
   };
 
-  const archive = async (archived: boolean) => {
-    if (!selectedId) return;
+  const moveConversation = async (action: "archive" | "restore" | "spam") => {
+    if (!selectedId || sending || (composing && !closeComposer())) return;
     setSending(true);
+    setError("");
     try {
-      await changeThread(selectedId, archived ? "archive" : "restore");
+      await changeThread(selectedId, action);
+      if (action === "spam") setBulkStatus("Conversation moved to Spam.");
       setBundle(null);
       setSelectedId(null);
       await load();
@@ -384,7 +386,7 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
         .filter(({ threadId }) => !completed.has(threadId))
         .map(({ threadId }) => threadId)));
 
-      const verb = { archive: "Archived", restore: "Moved to inbox", history: "Moved to History", delete: "Deleted" }[action];
+      const verb = { archive: "Archived", restore: "Moved to inbox", history: "Moved to History", spam: "Moved to Spam", delete: "Deleted" }[action];
       if (completed.size > 0) {
         setBulkStatus(`${verb} ${completed.size} ${completed.size === 1 ? "conversation" : "conversations"}.`);
       }
@@ -555,7 +557,10 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <Button variant="outline" size="sm" className="rounded-xl" onClick={() => { setBundle(null); setSelectedId(null); setComposing(false); }}>All mail</Button>
             <div className="flex flex-wrap gap-2">
-              <Button size="sm" variant="outline" className="rounded-xl" disabled={sending} onClick={() => archive(box === "inbox")}>{box === "inbox" ? "Archive" : "Move to inbox"}</Button>
+              <Button size="sm" variant="outline" className="rounded-xl" disabled={sending} onClick={() => moveConversation(box === "inbox" ? "archive" : "restore")}>{box === "inbox" ? "Archive" : "Move to inbox"}</Button>
+              {!bundle.thread.spam && (
+                <Button size="sm" variant="outline" className="rounded-xl" disabled={sending} onClick={() => moveConversation("spam")}>Spam</Button>
+              )}
               <Button size="sm" variant="outline" className="rounded-xl" disabled={sending} onClick={remove}>Delete</Button>
             </div>
           </div>
@@ -577,7 +582,7 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
                   {message.from} → {message.to}
                   {message.cc ? ` · cc ${message.cc}` : ""}
                   {" · "}{new Date(message.createdAt).toLocaleString()}
-                  {message.spam ? (message.id.startsWith("ses-spam-") ? " · SES spam check failed" : " · spam or virus check failed") : ""}
+                  {message.spam && !selectedId.startsWith("unmatched-") ? (message.id.startsWith("ses-spam-") ? " · SES spam check failed" : " · spam or virus check failed") : ""}
                   {message.delivered === false ? " · not delivered" : ""}
                 </p>
                 {message.subject !== bundle.thread.subject && <p className="mt-1 text-sm font-semibold">{message.subject}</p>}

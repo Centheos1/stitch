@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { australianPostcodeSchema, insertProductSchema, insertOrderSchema, productSchema, orderSchema } from "./schema";
 
-const storefrontProductSchema = productSchema.omit({ timeToMake: true });
+const storefrontProductSchema = productSchema.omit({ timeToMake: true, nativityMakingDays: true });
 
 export const errorSchemas = {
   validation: z.object({

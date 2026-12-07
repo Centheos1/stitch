@@ -227,7 +227,8 @@ export async function registerRoutes(
         "",
         summary,
         "",
-        `Total, including $${((order.shippingAmount ?? 0) / 100).toFixed(2)} shipping: $${(order.totalAmount / 100).toFixed(2)}`,
+        `Shipping: ${order.shippingAmount === 0 ? "Free" : `$${((order.shippingAmount ?? 0) / 100).toFixed(2)}`}`,
+        `Total: $${(order.totalAmount / 100).toFixed(2)}`,
         "",
         "Reply to this email and your message comes straight back to the shop.",
       ].join("\n");
@@ -298,6 +299,19 @@ export async function registerRoutes(
       res.status(message.includes("not found") || message.includes("ConditionalCheckFailed") ? 404 : 500).json({
         message: message.includes("not found") ? "That conversation was not found." : "Internal server error",
       });
+    }
+  });
+
+  app.post("/api/admin/inbox/:threadId/spam", requireAdmin, async (req, res) => {
+    try {
+      await storage.moveMailThread(String(req.params.threadId), "spam");
+      res.json({ success: true });
+    } catch (error) {
+      if (error instanceof Error && (error.name === "ConditionalCheckFailedException" || error.message === "Message not found")) {
+        return res.status(404).json({ message: "That conversation was not found." });
+      }
+      logError("Move mail to spam", error);
+      res.status(500).json({ message: "Could not move the conversation to Spam." });
     }
   });
 

@@ -59,7 +59,7 @@ export function ShippingSettings() {
       <DialogContent className="max-w-sm rounded-2xl">
         <DialogHeader>
           <DialogTitle>Shipping settings</DialogTitle>
-          <DialogDescription>Shipping is a flat ${(FLAT_SHIPPING_RATE_CENTS / 100).toFixed(2)} AUD per order. Edit the free local delivery suburbs shown at checkout.</DialogDescription>
+          <DialogDescription>Listed NSW suburbs receive free delivery. Other orders cost ${(FLAT_SHIPPING_RATE_CENTS / 100).toFixed(2)} AUD to ship.</DialogDescription>
         </DialogHeader>
         <ShippingSettingsForm />
       </DialogContent>

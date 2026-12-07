@@ -1,5 +1,5 @@
 import { adminNoteSchema, adminNotesSchema, type AdminNote } from "@shared/admin-notes";
-import { NATIVITY_PARTS, NATIVITY_PRODUCT_ID, nativityPricesSchema, nativityShopPriceSchema } from "@shared/nativity";
+import { NATIVITY_CHOICES, NATIVITY_PARTS, nativityMakingDaysSchema, NATIVITY_PRODUCT_ID, nativityPricesSchema, nativityShopPriceSchema } from "@shared/nativity";
 import { InvoiceSettings } from "@/components/admin/InvoiceSettings";
 import type { InvoiceDraft } from "@/components/admin/payment-invoice";
 import { useAdminProducts, useCreateProduct, useUpdateProduct, useDeleteProduct } from "@/hooks/use-products";
@@ -1032,6 +1032,7 @@ function AdminPortal() {
   const [noteKind, setNoteKind] = useState<AdminNote["kind"]>("note");
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [nativityShopPriceDraft, setNativityShopPriceDraft] = useState("");
+  const [nativityMakingDraft, setNativityMakingDraft] = useState<Record<string, string>>({});
   const [nativityPriceDraft, setNativityPriceDraft] = useState<Record<string, string>>({});
   const [optionDraft, setOptionDraft] = useState<{ name: string; choices: { label: string; priceStr: string }[] }[]>([]);
 
@@ -1183,6 +1184,7 @@ function AdminPortal() {
     });
     setOptionDraft([]);
     setNativityPriceDraft({});
+    setNativityMakingDraft({});
     setNativityShopPriceDraft("");
     setIsOpen(true);
   };
@@ -1214,6 +1216,7 @@ function AdminPortal() {
     const displayPrice = product.nativityShopPrice;
     const minimum = ((displayPrice?.min ?? product.price) / 100).toFixed(2);
     setNativityShopPriceDraft(displayPrice?.max === undefined ? minimum : `${minimum}-${(displayPrice.max / 100).toFixed(2)}`);
+    setNativityMakingDraft(Object.fromEntries(Object.entries(product.nativityMakingDays ?? {}).map(([part, days]) => [part, String(days)])));
     setNativityPriceDraft(Object.fromEntries(NATIVITY_PARTS.map((part) => {
       const price = product.nativityPrices?.[part];
       return [part, price === undefined ? "" : (price / 100).toFixed(2)];
@@ -1246,6 +1249,16 @@ function AdminPortal() {
           priceDelta: Math.round((Number(choice.priceStr) || 0) * 100),
         })),
       }));
+    const nativityMakingDays = nativityMakingDaysSchema.safeParse(Object.fromEntries(
+      NATIVITY_CHOICES.flatMap((part) => {
+        const value = nativityMakingDraft[part]?.trim();
+        return value ? [[part, /^\d+$/.test(value) ? Number(value) : NaN]] : [];
+      }),
+    ));
+    if (editingId === NATIVITY_PRODUCT_ID && !nativityMakingDays.success) {
+      setProductSaveError("Enter a whole number of business days for each Nativity option, or leave it blank.");
+      return;
+    }
     const nativityPrices = nativityPricesSchema.safeParse(Object.fromEntries(
       NATIVITY_PARTS.flatMap((part) => {
         const value = nativityPriceDraft[part]?.trim();
@@ -1278,6 +1291,7 @@ function AdminPortal() {
         weightKg: Number(data.shippingMeasurements.weightGrams) / 1000,
       } : null,
       timeToMake: data.timeToMake,
+      ...(editingId === NATIVITY_PRODUCT_ID && nativityMakingDays.success ? { nativityMakingDays: nativityMakingDays.data } : {}),
       price,
       ...(editingId === NATIVITY_PRODUCT_ID && nativityPrices.success ? { nativityPrices: nativityPrices.data } : {}),
       ...(editingId === NATIVITY_PRODUCT_ID && nativityShopPrice.success ? { nativityShopPrice: nativityShopPrice.data } : {}),
@@ -1418,24 +1432,36 @@ function AdminPortal() {
                           onChange={(event) => setNativityShopPriceDraft(event.target.value)} />
                       </label>
                       <fieldset className="space-y-3">
-                        <legend className="text-sm font-semibold">Nativity part prices (AUD)</legend>
-                        <p className="text-sm text-muted-foreground">Leave a part price blank to make it unavailable.</p>
-                        <FormField control={form.control} name="priceStr" render={({ field }) => (
-                          <FormItem>
-                            <div className="flex items-center justify-between gap-3">
-                              <FormLabel>Whole scene</FormLabel>
-                              <FormControl><Input className="w-28 rounded-xl" inputMode="decimal" {...field} /></FormControl>
-                            </div>
-                            <FormMessage />
-                          </FormItem>
-                        )} />
-                        {NATIVITY_PARTS.map((part) => (
-                          <label key={part} className="flex items-center justify-between gap-3 text-sm">
-                            {part}
-                            <Input className="w-28 rounded-xl" inputMode="decimal" placeholder="0.00"
-                              value={nativityPriceDraft[part] ?? ""}
-                              onChange={(event) => setNativityPriceDraft((current) => ({ ...current, [part]: event.target.value }))} />
-                          </label>
+                        <legend className="text-sm font-semibold">Nativity prices and making times</legend>
+                        <p className="text-sm text-muted-foreground">
+                          Leave a part price blank to make it unavailable. A blank making time uses the product’s default.
+                        </p>
+                        {NATIVITY_CHOICES.map((part) => (
+                          <div key={part} className="grid gap-2 sm:grid-cols-[1fr_8rem_10rem] sm:items-start">
+                            <span className="pt-2 text-sm">{part}</span>
+                            {part === "Whole scene" ? (
+                              <FormField control={form.control} name="priceStr" render={({ field }) => (
+                                <FormItem>
+                                  <FormLabel>Price (AUD)</FormLabel>
+                                  <FormControl><Input className="rounded-xl" inputMode="decimal" {...field} /></FormControl>
+                                  <FormMessage />
+                                </FormItem>
+                              )} />
+                            ) : (
+                              <label className="space-y-2 text-sm">
+                                <span>Price (AUD)</span>
+                                <Input className="rounded-xl" inputMode="decimal" placeholder="0.00"
+                                  aria-label={`${part} price (AUD)`} value={nativityPriceDraft[part] ?? ""}
+                                  onChange={(event) => setNativityPriceDraft((current) => ({ ...current, [part]: event.target.value }))} />
+                              </label>
+                            )}
+                            <label className="space-y-2 text-sm">
+                              <span>Making time (days)</span>
+                              <Input className="rounded-xl" type="number" min={0} step={1} placeholder="Default"
+                                aria-label={`${part} making time in business days`} value={nativityMakingDraft[part] ?? ""}
+                                onChange={(event) => setNativityMakingDraft((current) => ({ ...current, [part]: event.target.value }))} />
+                            </label>
+                          </div>
                         ))}
                       </fieldset>
                     </>
@@ -1489,15 +1515,17 @@ function AdminPortal() {
                       <FormMessage />
                     </FormItem>
                   )} />
-                  <FormField control={form.control} name="timeToMake" render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Time to make</FormLabel>
-                      <FormControl>
-                        <Input className="rounded-xl" placeholder="e.g. 1–2 weeks" maxLength={100} {...field} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )} />
+                  {editingId !== NATIVITY_PRODUCT_ID && (
+                    <FormField control={form.control} name="timeToMake" render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Time to make</FormLabel>
+                        <FormControl>
+                          <Input className="rounded-xl" placeholder="e.g. 1–2 weeks" maxLength={100} {...field} />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )} />
+                  )}
                   <fieldset className="grid gap-3 sm:grid-cols-2">
                     <legend className="mb-2 font-semibold">Shipping measurements per item</legend>
                     {(Object.keys(shippingMeasurementFields) as (keyof typeof shippingMeasurementFields)[]).map((key) => (

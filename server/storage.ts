@@ -1,4 +1,4 @@
-import { nativitySelectionPrice, NATIVITY_OPTION_NAME, NATIVITY_PRODUCT_ID } from "@shared/nativity";
+import { nativitySelectionMakingTime, nativitySelectionPrice, NATIVITY_OPTION_NAME, NATIVITY_PRODUCT_ID } from "@shared/nativity";
 import { DEFAULT_INVOICE_TERMS_DAYS, invoiceNumberSchema, invoiceTermsSchema, type InvoiceTerms } from "@shared/invoice-terms";
 import { randomUUID } from "crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -17,6 +17,7 @@ import {
 import {
   productSchema,
   FLAT_SHIPPING_RATE_CENTS,
+  checkoutShippingAmount,
   shippingSettingsSchema,
   getStockStatus,
   orderSchema,
@@ -81,7 +82,7 @@ export interface IStorage {
     message: OrderMessage;
     invoiceOrderId?: string;
   }): Promise<void>;
-  moveMailThread(threadId: string, destination: Exclude<Mailbox, "spam">): Promise<void>;
+  moveMailThread(threadId: string, destination: Mailbox): Promise<void>;
   markThreadRead(threadId: string): Promise<void>;
   deleteMailThread(threadId: string): Promise<OrderMessage[]>;
   discardUnmatched(message: OrderMessage): Promise<void>;
@@ -146,6 +147,7 @@ function legacyThread(message: OrderMessage): MailThread {
     lastMessageAt: message.createdAt,
     unreadCount: message.archived ? 0 : 1,
     archived: message.archived === true,
+    spam: message.spam === true,
     inHistory: message.inHistory === true,
   };
 }
@@ -343,10 +345,11 @@ export class DynamoStorage implements IStorage {
     return Item ? invoiceTermsSchema.parse(Item) : { days: DEFAULT_INVOICE_TERMS_DAYS };
   }
 
-  async setInvoiceTerms({ days, paymentDetails, accountName }: InvoiceTerms): Promise<InvoiceTerms> {
+  async setInvoiceTerms({ days, paymentDetails, accountName, dispatchBufferDays }: InvoiceTerms): Promise<InvoiceTerms> {
     const settings: Record<string, string | number> = { days };
     if (paymentDetails !== undefined) settings.paymentDetails = paymentDetails;
     if (accountName !== undefined) settings.accountName = accountName;
+    if (dispatchBufferDays !== undefined) settings.dispatchBufferDays = dispatchBufferDays;
     const entries = Object.entries(settings);
     const { Attributes } = await doc.send(new UpdateCommand({
       TableName: tableName,
@@ -484,14 +487,17 @@ export class DynamoStorage implements IStorage {
         orderId: "",
         productId: product.id,
         productName: product.name,
-        timeToMake: product.timeToMake ?? "",
+        timeToMake: (product.id === NATIVITY_PRODUCT_ID
+          ? nativitySelectionMakingTime(product, selected.find(({ name }) => name === NATIVITY_OPTION_NAME)?.choice)
+          : product.timeToMake) ?? "",
         quantity: requested.quantity,
         unitPrice,
         options: selected,
       });
     }
 
-    const shippingAmount = FLAT_SHIPPING_RATE_CENTS;
+    const { freeDeliverySuburbs } = await this.getShippingSettings();
+    const shippingAmount = checkoutShippingAmount(input.address, freeDeliverySuburbs);
     const totalAmount = merchandise + shippingAmount;
     if (!Number.isSafeInteger(totalAmount)) {
       throw new OrderRequestError("The order total is too large. Reduce your quantities and try again.");
@@ -569,10 +575,20 @@ export class DynamoStorage implements IStorage {
     if (!meta) return undefined;
     const items = rows.filter((row) => String(row.sk).startsWith("ITEM#")).map(toOrderItem);
     if (includeMakingTimes) {
-      const products = await this.batchGet(items.filter((item) => item.timeToMake === undefined).map((item) => item.productId));
-      const makingTimes = new Map(products.map((product) => [product.id, product.timeToMake]));
+      const products = await this.batchGet(items
+        .filter((item) => item.productId === NATIVITY_PRODUCT_ID || item.timeToMake === undefined)
+        .map((item) => item.productId));
+      const productsById = new Map(products.map((product) => [product.id, product]));
       for (const item of items) {
-        item.timeToMake ??= makingTimes.get(item.productId);
+        const product = productsById.get(item.productId);
+        if (!product) continue;
+        if (product.id === NATIVITY_PRODUCT_ID) {
+          // Drafts use current option times, including orders saved with the old product-wide time.
+          const selection = item.options?.find(({ name }) => name === NATIVITY_OPTION_NAME)?.choice;
+          item.timeToMake = nativitySelectionMakingTime(product, selection) ?? item.timeToMake;
+        } else {
+          item.timeToMake ??= product.timeToMake;
+        }
       }
     }
     return {
@@ -636,7 +652,7 @@ export class DynamoStorage implements IStorage {
         KeyConditionExpression: "pk = :pk AND begins_with(sk, :sk)",
         ExpressionAttributeValues: { ":pk": "MAILBOX#inbox", ":sk": "THREAD#" },
       }),
-      box === "spam" ? [] : this.listUnmatchedMail(),
+      this.listUnmatchedMail(),
     ]);
     return [...rows.map(toThread), ...legacy.map(legacyThread)]
       .filter((thread) => getThreadMailbox(thread) === box)
@@ -761,7 +777,7 @@ export class DynamoStorage implements IStorage {
     }
   }
 
-  async moveMailThread(threadId: string, destination: Exclude<Mailbox, "spam">): Promise<void> {
+  async moveMailThread(threadId: string, destination: Mailbox): Promise<void> {
     const legacy = threadId.startsWith("unmatched-");
     let key = { pk: "MAILBOX#inbox", sk: `THREAD#${threadId}` };
     if (legacy) {
@@ -771,20 +787,24 @@ export class DynamoStorage implements IStorage {
       key = { pk: "INBOX#unmatched", sk: `MSG#${message.createdAt}#${message.id}` };
     }
     const moveToHistory = destination === "history";
-    const protectSpam = moveToHistory && !legacy;
-    const removeFields = destination === "inbox" && !legacy ? "inHistory, spam" : "inHistory";
+    const moveToSpam = destination === "spam";
+    const protectSpam = moveToHistory;
+    const removeFields = destination === "inbox" ? "inHistory, spam" : "inHistory";
     await doc.send(new UpdateCommand({
       TableName: tableName,
       Key: key,
       UpdateExpression: moveToHistory
         ? "SET archived = :archived, inHistory = :history"
-        : `SET archived = :archived REMOVE ${removeFields}`,
+        : moveToSpam
+          ? "SET archived = :archived, spam = :spam REMOVE inHistory"
+          : `SET archived = :archived REMOVE ${removeFields}`,
       ConditionExpression: protectSpam
         ? "attribute_exists(pk) AND (attribute_not_exists(spam) OR spam = :notSpam)"
         : "attribute_exists(pk)",
       ExpressionAttributeValues: {
         ":archived": destination === "archive",
         ...(moveToHistory ? { ":history": true } : {}),
+        ...(moveToSpam ? { ":spam": true } : {}),
         ...(protectSpam ? { ":notSpam": false } : {}),
       },
     }));

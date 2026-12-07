@@ -14,7 +14,7 @@ import { CheckCircle2, Loader2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
 
-import { australianPostcodeSchema, FLAT_SHIPPING_RATE_CENTS, freeDeliverySuburbsSchema } from "@shared/schema";
+import { australianPostcodeSchema, checkoutShippingAmount, freeDeliverySuburbsSchema } from "@shared/schema";
 import { orderQuoteResponse, type OrderInput } from "@shared/routes";
 import { useMutation, useQuery } from "@tanstack/react-query";
 
@@ -48,12 +48,10 @@ function CheckoutBackLink({ href, label }: { href: string; label: string }) {
   );
 }
 
-function FreeDeliverySuburbs() {
-  const [open, setOpen] = useState(false);
+function useFreeDeliverySuburbs() {
   const path = "/api/shipping/free-delivery-suburbs";
-  const suburbs = useQuery({
+  return useQuery({
     queryKey: [path],
-    enabled: open,
     select: (names) => [...names].sort((a, b) => a.localeCompare(b, "en-AU", { sensitivity: "base" })),
     queryFn: async () => {
       const response = await fetch(path);
@@ -61,7 +59,10 @@ function FreeDeliverySuburbs() {
       return freeDeliverySuburbsSchema.parse(await response.json());
     },
   });
+}
 
+function FreeDeliverySuburbs({ suburbs }: { suburbs: ReturnType<typeof useFreeDeliverySuburbs> }) {
+  const [open, setOpen] = useState(false);
   return (
     <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)} className="text-sm text-muted-foreground">
       <summary className="cursor-pointer underline underline-offset-2">Free delivery to listed suburbs.</summary>
@@ -89,6 +90,7 @@ export default function Checkout() {
     }
   }, [isSuccess, clearCart]);
 
+  const suburbs = useFreeDeliverySuburbs();
   const subtotal = getCartTotal(); // in cents
   const [quoted, setQuoted] = useState<{ key: string; rate: z.infer<typeof orderQuoteResponse> }>();
   const shippingQuote = useMutation({
@@ -117,6 +119,8 @@ export default function Checkout() {
   const values = form.watch();
   const quoteKey = (data: CheckoutFormData) => JSON.stringify([formatShippingAddress(data), data.shippingPostcode.trim(), orderItems]);
   const rate = quoted?.key === quoteKey(values) ? quoted.rate : undefined;
+  const estimatedShipping = checkoutShippingAmount(formatShippingAddress(values), suburbs.data ?? []);
+  const shippingAmount = rate?.shippingAmount ?? estimatedShipping;
   const busy = form.formState.isSubmitting || createOrder.isPending || shippingQuote.isPending;
 
   if (isSuccess) {
@@ -158,7 +162,7 @@ export default function Checkout() {
     };
     try {
       const currentRate = rate ?? await shippingQuote.mutateAsync(input);
-      if (!rate && (currentRate.totalAmount !== subtotal + FLAT_SHIPPING_RATE_CENTS ||
+      if (!rate && (currentRate.totalAmount !== subtotal + estimatedShipping ||
         items.some((item, index) => currentRate.unitPrices[index] !== unitPrice(item.product, item.options ?? [])))) {
         setQuoted({ key: quoteKey(data), rate: currentRate });
         toast({ title: "Order prices updated", description: "Check the updated prices, then select Order to submit." });
@@ -215,13 +219,13 @@ export default function Checkout() {
                 <div className="flex justify-between gap-4">
                   <dt>Shipping</dt>
                   <dd className="text-right">
-                    {formatPrice(FLAT_SHIPPING_RATE_CENTS)}
-                    <FreeDeliverySuburbs />
+                    {shippingAmount === 0 ? "Free" : formatPrice(shippingAmount)}
+                    <FreeDeliverySuburbs suburbs={suburbs} />
                   </dd>
                 </div>
                 <div className="flex justify-between gap-4 border-t border-border pt-3 text-lg font-bold">
                   <dt>Total</dt>
-                  <dd>{formatPrice(rate?.totalAmount ?? subtotal + FLAT_SHIPPING_RATE_CENTS)}</dd>
+                  <dd>{formatPrice(rate?.totalAmount ?? subtotal + estimatedShipping)}</dd>
                 </div>
               </dl>
             </section>

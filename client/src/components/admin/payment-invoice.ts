@@ -1,4 +1,4 @@
-import { INVOICE_PAYMENT_PLACEHOLDER, invoiceDueHtml, type InvoiceTerms } from "@shared/invoice-terms";
+import { DEFAULT_DISPATCH_BUFFER_DAYS, INVOICE_PAYMENT_PLACEHOLDER, invoiceDueHtml, type InvoiceTerms } from "@shared/invoice-terms";
 import { INVOICE_LOGO_HTML } from "@shared/branding";
 import type { Order, OrderItem } from "@shared/schema";
 
@@ -10,12 +10,11 @@ function escapeHtml(value: string) {
   return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
-const DISPATCH_BUFFER_BUSINESS_DAYS = 4;
 const makingTimePattern = /^(\d+(?:\.\d+)?)(?:(?:\s*(days?|business days?|working days?|weeks?))?\s*(?:[-–—]|to)\s*(\d+(?:\.\d+)?))?\s*(days?|business days?|working days?|weeks?)$/i;
 
-function dispatchEstimate(items: OrderItem[]): string {
-  let earliest = DISPATCH_BUFFER_BUSINESS_DAYS;
-  let latest = DISPATCH_BUFFER_BUSINESS_DAYS;
+function dispatchEstimate(items: OrderItem[], bufferDays: number): string {
+  let earliest = bufferDays;
+  let latest = bufferDays;
   for (const item of items) {
     const match = item.timeToMake?.trim().match(makingTimePattern);
     if (!match) return "To be confirmed";
@@ -47,7 +46,7 @@ export function parseInvoicePaymentDetails(paymentDetails?: string) {
   return { bankDetails, extra: paymentLines[0].trim() };
 }
 
-export function createInvoiceDraft(order: Order, items: OrderItem[], { days, paymentDetails, accountName, invoiceNumber }: InvoiceTerms & { invoiceNumber: string }): InvoiceDraft {
+export function createInvoiceDraft(order: Order, items: OrderItem[], { days, paymentDetails, accountName, invoiceNumber, dispatchBufferDays = DEFAULT_DISPATCH_BUFFER_DAYS }: InvoiceTerms & { invoiceNumber: string }): InvoiceDraft {
   let subtotal = 0;
   const rows = items.map((item) => {
     const unitPrice = item.unitPrice ?? item.priceAtTime ?? 0;
@@ -81,12 +80,12 @@ export function createInvoiceDraft(order: Order, items: OrderItem[], { days, pay
 <p><strong>From</strong><br>STITCH<br>${businessEmail}</p>
 <p><strong>Bill to</strong><br>${escapeHtml(order.name)}<br>${escapeHtml(order.email)}</p>
 <p><strong>Ship to</strong><br>${address}${postcode}</p>
-<p><strong>Estimated dispatch</strong> ${dispatchEstimate(items)}</p>
+<p><strong>Estimated dispatch</strong> ${dispatchEstimate(items, dispatchBufferDays)}</p>
 <table cellpadding="6" cellspacing="0" border="1">
 <thead><tr><th>Item</th><th>Quantity</th><th>Unit price (AUD)</th><th>Amount (AUD)</th></tr></thead>
 <tbody>${rows}
 <tr><th colspan="3" align="left">Subtotal</th><td>${money.format(subtotal / 100)}</td></tr>
-<tr><th colspan="3" align="left">Shipping</th><td>${money.format(shipping / 100)}</td></tr>
+<tr><th colspan="3" align="left">Shipping</th><td>${shipping === 0 ? "Free" : money.format(shipping / 100)}</td></tr>
 <tr><th colspan="3" align="left">Total due</th><td><strong>${money.format(order.totalAmount / 100)}</strong></td></tr>
 </tbody></table>
 <h3>How to pay</h3>

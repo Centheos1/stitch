@@ -12,6 +12,23 @@ export const NATIVITY_PARTS = [
 export const NATIVITY_CHOICES = ["Whole scene", ...NATIVITY_PARTS] as const;
 export const NATIVITY_CHOICE_SEPARATOR = " + ";
 export const nativityPricesSchema = z.partialRecord(z.enum(NATIVITY_PARTS), z.number().int().nonnegative());
+export const nativityMakingDaysSchema = z.partialRecord(z.enum(NATIVITY_CHOICES), z.number().int().nonnegative());
+type NativityMakingDays = z.infer<typeof nativityMakingDaysSchema>;
+
+export function nativitySelectionMakingTime(
+  product: { nativityMakingDays?: NativityMakingDays; timeToMake?: string },
+  selection = "Whole scene",
+): string | undefined {
+  let total = 0;
+  for (const label of selection.split(NATIVITY_CHOICE_SEPARATOR)) {
+    const choice = NATIVITY_CHOICES.find((option) => option === label);
+    const days = choice === undefined ? undefined : product.nativityMakingDays?.[choice];
+    if (days === undefined) return product.timeToMake;
+    total += days;
+  }
+  return Number.isSafeInteger(total) ? `${total} business days` : undefined;
+}
+
 export const nativityShopPriceSchema = z.object({
   min: z.number().int().nonnegative(),
   max: z.number().int().nonnegative().optional(),
