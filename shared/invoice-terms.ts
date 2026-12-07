@@ -17,7 +17,7 @@ const sydneyDate = new Intl.DateTimeFormat("en-AU", {
   day: "numeric", month: "numeric", year: "numeric", timeZone: "Australia/Sydney",
 });
 const dueDate = new Intl.DateTimeFormat("en-AU", {
-  day: "2-digit", month: "2-digit", year: "numeric", timeZone: "UTC",
+  dateStyle: "medium", timeZone: "UTC",
 });
 
 export function invoicePaymentDue(days: number, sentAt = new Date()): string {

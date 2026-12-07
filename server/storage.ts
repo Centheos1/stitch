@@ -575,19 +575,16 @@ export class DynamoStorage implements IStorage {
     if (!meta) return undefined;
     const items = rows.filter((row) => String(row.sk).startsWith("ITEM#")).map(toOrderItem);
     if (includeMakingTimes) {
-      const products = await this.batchGet(items
-        .filter((item) => item.productId === NATIVITY_PRODUCT_ID || item.timeToMake === undefined)
-        .map((item) => item.productId));
+      const products = await this.batchGet(items.map((item) => item.productId));
       const productsById = new Map(products.map((product) => [product.id, product]));
       for (const item of items) {
         const product = productsById.get(item.productId);
         if (!product) continue;
         if (product.id === NATIVITY_PRODUCT_ID) {
-          // Drafts use current option times, including orders saved with the old product-wide time.
           const selection = item.options?.find(({ name }) => name === NATIVITY_OPTION_NAME)?.choice;
           item.timeToMake = nativitySelectionMakingTime(product, selection) ?? item.timeToMake;
         } else {
-          item.timeToMake ??= product.timeToMake;
+          item.timeToMake = product.timeToMake;
         }
       }
     }

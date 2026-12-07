@@ -152,10 +152,10 @@ export function OrdersPanel({ onReviewInvoice }: { onReviewInvoice: (draft: Invo
     setSending(true);
     setError("");
     try {
-      const terms = invoiceDraftSettingsSchema.parse(await readJson(
-        `/api/admin/orders/${encodeURIComponent(bundle.order.id)}/invoice-draft`, "POST",
-      ));
-      onReviewInvoice(createInvoiceDraft(bundle.order, bundle.items, terms));
+      const path = `/api/admin/orders/${encodeURIComponent(bundle.order.id)}`;
+      const latest = await readJson<OrderBundle>(path);
+      const terms = invoiceDraftSettingsSchema.parse(await readJson(`${path}/invoice-draft`, "POST"));
+      onReviewInvoice(createInvoiceDraft(latest.order, latest.items, terms));
     } catch (error) {
       setError(error instanceof Error ? error.message.replace(/^\d+:\s*/, "") : "Could not prepare the invoice.");
     } finally {

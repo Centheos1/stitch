@@ -10,6 +10,19 @@ function escapeHtml(value: string) {
   return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
+function invoiceShippingAddress(address: string): string {
+  const [first, second] = address.split(",", 2);
+  if (!second || !/^\s*\d/.test(first)) return address;
+
+  const normalizeStreet = (line: string) => line.trim().toLowerCase()
+    .replace(/\s+/g, " ")
+    .replace(/\s+ave\.?$/, " avenue");
+
+  return normalizeStreet(first) === normalizeStreet(second)
+    ? address.slice(first.length + 1).trimStart()
+    : address;
+}
+
 const makingTimePattern = /^(\d+(?:\.\d+)?)(?:(?:\s*(days?|business days?|working days?|weeks?))?\s*(?:[-–—]|to)\s*(\d+(?:\.\d+)?))?\s*(days?|business days?|working days?|weeks?)$/i;
 
 function dispatchEstimate(items: OrderItem[], bufferDays: number): string {
@@ -57,7 +70,7 @@ export function createInvoiceDraft(order: Order, items: OrderItem[], { days, pay
     return `<tr><td>${name}${options ? ` (${escapeHtml(options)})` : ""}</td><td align="center" style="text-align:center">${item.quantity}</td><td>${money.format(unitPrice / 100)}</td><td>${money.format(amount / 100)}</td></tr>`;
   }).join("");
   const shipping = order.shippingAmount ?? order.totalAmount - subtotal;
-  const address = escapeHtml(order.address).replace(/\r?\n/g, "<br>");
+  const address = escapeHtml(invoiceShippingAddress(order.address)).replace(/\r?\n/g, "<br>");
   const { bankDetails, extra } = parseInvoicePaymentDetails(paymentDetails);
   if (accountName !== undefined) bankDetails.set("Acct Name", accountName);
   const paymentInstructions = [
