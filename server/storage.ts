@@ -134,6 +134,7 @@ function toThread(item: Record<string, unknown>): MailThread {
     correspondent: String(item.correspondent ?? ""),
     snippet: String(item.snippet ?? ""),
     lastMessageAt: String(item.lastMessageAt ?? ""),
+    lastSender: item.lastSenderAt === item.lastMessageAt && typeof item.lastSender === "string" ? item.lastSender : undefined,
     unreadCount: typeof item.unreadCount === "number" ? item.unreadCount : 0,
     archived: item.archived === true,
     spam: item.spam === true,
@@ -165,6 +166,7 @@ function legacyThread(message: OrderMessage): MailThread {
     correspondent: message.from,
     snippet: message.text.slice(0, 140),
     lastMessageAt: message.createdAt,
+    lastSender: message.from,
     unreadCount: message.archived ? 0 : 1,
     archived: message.archived === true,
     spam: message.spam === true,
@@ -754,10 +756,26 @@ export class DynamoStorage implements IStorage {
       box === "history" ? this.scanSentMail() : undefined,
     ]);
     const sentThreadIds = new Set(sent?.messages.flatMap(({ threadId }) => threadId ? [threadId] : []));
-    return [...rows.map(toThread), ...legacy.map(legacyThread)]
+    const threads = [...rows.map(toThread), ...legacy.map(legacyThread)]
       .filter((thread) => getThreadMailbox(thread) === box || (box === "history" && sentThreadIds.has(thread.threadId)))
       .concat(sent?.messages.filter((message) => message.orderId && !message.threadId).map(orderSentThread) ?? [])
       .sort((a, b) => b.lastMessageAt.localeCompare(a.lastMessageAt));
+    const olderThreads = threads.filter((thread) => !thread.lastSender);
+    for (let index = 0; index < olderThreads.length; index += 10) {
+      await Promise.all(olderThreads.slice(index, index + 10).map(async (thread) => {
+        const { Items } = await doc.send(new QueryCommand({
+          TableName: tableName,
+          KeyConditionExpression: "pk = :pk AND begins_with(sk, :sk)",
+          ExpressionAttributeValues: { ":pk": `THREAD#${thread.threadId}`, ":sk": `MSG#${thread.lastMessageAt}#` },
+          ExpressionAttributeNames: { "#sender": "from" },
+          ProjectionExpression: "#sender",
+          ScanIndexForward: false,
+          Limit: 1,
+        }));
+        if (typeof Items?.[0]?.from === "string") thread.lastSender = Items[0].from;
+      }));
+    }
+    return threads;
   }
 
   async getMailThread(threadId: string): Promise<{ thread: MailThread; messages: OrderMessage[] } | undefined> {
@@ -792,7 +810,7 @@ export class DynamoStorage implements IStorage {
       unreadCount: 0,
       archived: false,
     };
-    return { thread, messages };
+    return { thread: { ...thread, lastSender: messages.at(-1)?.from }, messages };
   }
 
   async getMailMessage(id: string): Promise<OrderMessage | undefined> {
@@ -847,11 +865,12 @@ export class DynamoStorage implements IStorage {
       Update: {
         TableName: tableName,
         Key: { pk: "MAILBOX#inbox", sk: `THREAD#${input.threadId}` },
-        UpdateExpression: "SET threadId = :thread, subject = if_not_exists(subject, :subject), correspondent = :correspondent, snippet = :snippet, lastMessageAt = :at, archived = :open ADD unreadCount :one",
+        UpdateExpression: "SET threadId = :thread, subject = if_not_exists(subject, :subject), correspondent = :correspondent, lastSender = :sender, lastSenderAt = :at, snippet = :snippet, lastMessageAt = :at, archived = :open ADD unreadCount :one",
         ExpressionAttributeValues: {
           ":thread": input.threadId,
           ":subject": input.subject,
           ":correspondent": input.correspondent,
+          ":sender": message.from,
           ":snippet": input.snippet.slice(0, 140),
           ":at": message.createdAt,
           ":open": false,

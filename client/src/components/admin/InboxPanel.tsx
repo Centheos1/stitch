@@ -622,7 +622,7 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
             </div>}
           </div>
           <h2 className="font-display text-2xl font-bold">{bundle.thread.subject}</h2>
-          <p className="text-sm text-muted-foreground">{bundle.thread.correspondent}</p>
+          <p className="text-sm text-muted-foreground">{bundle.thread.lastSender || bundle.thread.correspondent}</p>
           {!selectedId.startsWith(ORDER_SENT_THREAD_PREFIX) && !bundle.thread.spam && !composing && <div className="mt-4 flex flex-wrap gap-2">
             <Button size="sm" className="rounded-xl" onClick={() => startReply("reply")}>Reply</Button>
             <Button size="sm" variant="outline" className="rounded-xl" onClick={() => startReply("replyAll")}>Reply all</Button>
@@ -726,7 +726,7 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
               {threads.map((thread) => (
                 <div key={thread.threadId} className="flex items-center pl-4 hover:bg-muted/30">
                   <Checkbox
-                    aria-label={`Select ${thread.subject} from ${thread.correspondent || "unknown sender"}`}
+                    aria-label={`Select ${thread.subject} from ${thread.lastSender || thread.correspondent || "unknown sender"}`}
                     checked={checkedIds.has(thread.threadId)}
                     disabled={bulkAction !== null || thread.threadId.startsWith(ORDER_SENT_THREAD_PREFIX)}
                     onCheckedChange={(checked) => setCheckedIds((current) => {
@@ -740,7 +740,7 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
                     onClick={() => openThread(thread.threadId).catch((err) => setError(errorText(err)))}
                     className="flex min-w-0 flex-1 items-center justify-between gap-4 p-4 text-left">
                     <span>
-                      <span className="font-semibold">{thread.correspondent || "(no sender)"}</span>
+                      <span className="font-semibold">{thread.lastSender || thread.correspondent || "(no sender)"}</span>
                       <span className={`block text-sm ${thread.subject === PROBLEM_REPORT_SUBJECT ? "font-bold text-[#D11C30]" : ""}`}>{thread.subject}</span>
                       <span className="block text-sm text-muted-foreground">{thread.snippet}</span>
                     </span>

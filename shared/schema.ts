@@ -162,6 +162,7 @@ export const mailThreadSchema = z.object({
   threadId: z.string(),
   subject: z.string(),
   correspondent: z.string(),
+  lastSender: z.string().optional(),
   snippet: z.string(),
   lastMessageAt: z.string(),
   unreadCount: z.number().int(),

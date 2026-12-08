@@ -146,7 +146,7 @@ async function fileMessage(mail: ParsedMail, sesMessageId: string, recipients: s
           { Put: {
             TableName: tableName,
             Item: {
-              ...summaryKey, threadId, subject: message.subject, correspondent: from,
+              ...summaryKey, threadId, subject: message.subject, correspondent: from, lastSender: from, lastSenderAt: createdAt,
               snippet: text.slice(0, 140), lastMessageAt: createdAt,
               archived: false, spam: true, unreadCount: 1,
             },
@@ -207,7 +207,7 @@ async function fileMessage(mail: ParsedMail, sesMessageId: string, recipients: s
   await doc.send(new UpdateCommand({
     TableName: tableName,
     Key: { pk: "MAILBOX#inbox", sk: `THREAD#${threadId}` },
-    UpdateExpression: "SET threadId = :thread, subject = if_not_exists(subject, :subject), correspondent = :from, snippet = :snippet, lastMessageAt = :at, archived = :open ADD unreadCount :one",
+    UpdateExpression: "SET threadId = :thread, subject = if_not_exists(subject, :subject), correspondent = :from, lastSender = :from, lastSenderAt = :at, snippet = :snippet, lastMessageAt = :at, archived = :open ADD unreadCount :one",
     ExpressionAttributeValues: {
       ":thread": threadId,
       ":subject": message.subject,
