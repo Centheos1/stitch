@@ -1,4 +1,5 @@
-import { invoiceTermsSchema } from "@shared/invoice-terms";
+import { htmlToText, sanitizeMailHtml } from "./mail-html";
+import { dispatchEstimate, invoiceTermsSchema } from "@shared/invoice-terms";
 import { raw, type Express } from "express";
 import type { Server } from "http";
 import { OrderRequestError, storage } from "./storage";
@@ -350,6 +351,7 @@ export async function registerRoutes(
         text: typeof req.body?.text === "string" ? req.body.text : "",
         threadId: typeof req.body?.threadId === "string" ? req.body.threadId : "",
         mode: typeof req.body?.mode === "string" ? req.body.mode : "new",
+        manualInvoice: req.body?.manualInvoice === true,
         invoiceHtml: typeof req.body?.invoiceHtml === "string" ? req.body.invoiceHtml : undefined,
         invoiceOrderId: typeof req.body?.invoiceOrderId === "string" ? req.body.invoiceOrderId : undefined,
         attachments: Array.isArray(req.body?.attachments) ? req.body.attachments : [],
@@ -431,7 +433,7 @@ export async function registerRoutes(
 
   app.get("/api/admin/orders/:id", requireAdmin, async (req, res) => {
     try {
-      const bundle = await storage.getOrder(String(req.params.id), { includeMakingTimes: true });
+      const bundle = await storage.getOrder(String(req.params.id), { includeMakingTimes: true, includeSentMail: req.query.includeSent === "true" });
       if (!bundle) return res.status(404).json({ message: "Order not found" });
       await storage.markOrderRead(bundle.order.id);
       res.json({ ...bundle, order: { ...bundle.order, unreadCount: 0 } });
@@ -441,16 +443,52 @@ export async function registerRoutes(
     }
   });
 
+  app.get("/api/admin/orders/:id/dispatch-estimate", requireAdmin, async (req, res) => {
+    try {
+      const [bundle, terms] = await Promise.all([
+        storage.getOrder(String(req.params.id), { includeMakingTimes: true }),
+        storage.getInvoiceTerms(),
+      ]);
+      if (!bundle) return res.status(404).json({ message: "Order not found." });
+      res.json({ estimate: dispatchEstimate(bundle.items, terms.dispatchBufferDays) });
+    } catch (error) {
+      logError("Refresh invoice dispatch estimate", error);
+      res.status(500).json({ message: "Could not refresh the dispatch estimate." });
+    }
+  });
+
   app.post("/api/admin/orders/:id/invoice-draft", requireAdmin, async (req, res) => {
     try {
       const terms = await storage.getInvoiceTerms();
       const invoiceNumber = await storage.reserveInvoiceNumber(String(req.params.id));
       if (!invoiceNumber) return res.status(404).json({ message: "Order not found" });
-      res.json({ ...terms, invoiceNumber });
+      const savedHtml = await storage.getSavedInvoiceHtml(String(req.params.id));
+      res.json({ ...terms, invoiceNumber, savedHtml });
     } catch (error) {
       if (error instanceof OrderRequestError) return res.status(error.status).json({ message: error.message });
       logError("Prepare invoice draft", error);
       res.status(500).json({ message: "Could not prepare the invoice. Please try again." });
+    }
+  });
+
+  app.put("/api/admin/orders/:id/invoice-draft", requireAdmin, async (req, res) => {
+    const html = req.body?.html;
+    if (typeof html !== "string" || Buffer.byteLength(html) > 300_000) {
+      return res.status(400).json({ message: "The invoice draft is invalid or too large." });
+    }
+    const clean = sanitizeMailHtml(html, { editable: true });
+    if (!htmlToText(clean).trim() || Buffer.byteLength(clean) > 300_000) {
+      return res.status(400).json({ message: "The invoice draft is empty or too large." });
+    }
+    try {
+      await storage.saveInvoiceHtml(String(req.params.id), clean);
+      res.json({ success: true });
+    } catch (error) {
+      if (error instanceof Error && error.name === "ConditionalCheckFailedException") {
+        return res.status(404).json({ message: "Open the invoice before saving a draft." });
+      }
+      logError("Save invoice draft", error);
+      res.status(500).json({ message: "Could not save the invoice draft." });
     }
   });
 

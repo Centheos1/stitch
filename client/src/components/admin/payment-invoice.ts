@@ -1,4 +1,4 @@
-import { DEFAULT_DISPATCH_BUFFER_DAYS, INVOICE_PAYMENT_PLACEHOLDER, invoiceDueHtml, type InvoiceTerms } from "@shared/invoice-terms";
+import { dispatchEstimate, INVOICE_PAYMENT_PLACEHOLDER, invoiceDueHtml, invoiceDraftSettingsSchema } from "@shared/invoice-terms";
 import { INVOICE_LOGO_HTML } from "@shared/branding";
 import type { Order, OrderItem } from "@shared/schema";
 
@@ -23,30 +23,7 @@ function invoiceShippingAddress(address: string): string {
     : address;
 }
 
-const makingTimePattern = /^(\d+(?:\.\d+)?)(?:(?:\s*(days?|business days?|working days?|weeks?))?\s*(?:[-–—]|to)\s*(\d+(?:\.\d+)?))?\s*(days?|business days?|working days?|weeks?)$/i;
-
-function dispatchEstimate(items: OrderItem[], bufferDays: number): string {
-  let earliest = bufferDays;
-  let latest = bufferDays;
-  for (const item of items) {
-    const match = item.timeToMake?.trim().match(makingTimePattern);
-    if (!match) return "To be confirmed";
-    const [, first, firstUnit, last, lastUnit] = match;
-    const toBusinessDays = (amount: string, unit: string) => Number(amount) * (/^week/i.test(unit) ? 5 : 1);
-    const minimum = toBusinessDays(first, firstUnit ?? lastUnit);
-    const maximum = toBusinessDays(last ?? first, lastUnit);
-    if (minimum > maximum) return "To be confirmed";
-    earliest += minimum * item.quantity;
-    latest += maximum * item.quantity;
-  }
-  earliest = Math.ceil(earliest);
-  latest = Math.ceil(latest);
-  if (!Number.isSafeInteger(latest)) return "To be confirmed";
-  const days = earliest === latest ? earliest : `${earliest}–${latest}`;
-  return `${days} business days after payment is received`;
-}
-
-export type InvoiceDraft = { orderId: string; to: string; invoiceNumber: string; html: string };
+export type InvoiceDraft = { orderId: string; to: string; invoiceNumber: string; html: string; saved?: boolean };
 
 export function parseInvoicePaymentDetails(paymentDetails?: string) {
   const paymentLines = (paymentDetails ?? "").split(/\s*(BSB|(?:Acct|Account)(?:\s+(?:number|name))?)\s*:\s*/i);
@@ -59,7 +36,8 @@ export function parseInvoicePaymentDetails(paymentDetails?: string) {
   return { bankDetails, extra: paymentLines[0].trim() };
 }
 
-export function createInvoiceDraft(order: Order, items: OrderItem[], { days, paymentDetails, accountName, invoiceNumber, dispatchBufferDays = DEFAULT_DISPATCH_BUFFER_DAYS }: InvoiceTerms & { invoiceNumber: string }): InvoiceDraft {
+export function createInvoiceDraft(order: Order, items: OrderItem[], { days, paymentDetails, accountName, invoiceNumber, dispatchBufferDays, savedHtml }: ReturnType<typeof invoiceDraftSettingsSchema.parse>): InvoiceDraft {
+  if (savedHtml !== undefined) return { orderId: order.id, to: order.email, invoiceNumber, html: savedHtml, saved: true };
   let subtotal = 0;
   const rows = items.map((item) => {
     const unitPrice = item.unitPrice ?? item.priceAtTime ?? 0;

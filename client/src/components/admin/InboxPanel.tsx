@@ -2,11 +2,12 @@ import { INVOICE_PAYMENT_PLACEHOLDER, invoiceDraftSettingsSchema } from "@shared
 import { createInvoiceDraft, type InvoiceDraft } from "./payment-invoice";
 import { INVOICE_LOGO_HTML, STITCH_LOGO_URL, isPaymentInvoice } from "@shared/branding";
 import { useEffect, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { apiRequest } from "@/lib/queryClient";
-import { getThreadMailbox, INBOX_FROM_ADDRESSES, PROBLEM_REPORT_SUBJECT, type Mailbox, type MailThread, type Order, type OrderItem, type OrderMessage } from "@shared/schema";
+import { ORDER_SENT_THREAD_PREFIX, INBOX_FROM_ADDRESSES, PROBLEM_REPORT_SUBJECT, type Mailbox, type MailThread, type Order, type OrderItem, type OrderMessage } from "@shared/schema";
 import { AttachmentList, MailBody } from "@/components/admin/MailBody";
 import { Loader2, Paperclip, Send, X } from "lucide-react";
 
@@ -39,9 +40,11 @@ function errorText(err: unknown): string {
   }
 }
 
-function Editor({ initialHtml, focusOnMount, onChange, invoiceAction, label = "Message" }: {
+function Editor({ initialHtml, focusOnMount, onChange, invoiceAction, latestDispatch, onDispatchRefresh, label = "Message" }: {
   initialHtml?: string;
   label?: string;
+  latestDispatch?: string;
+  onDispatchRefresh?: (html: string) => void;
   focusOnMount: boolean;
   invoiceAction?: React.ReactNode;
   onChange: (html: string, text: string) => void;
@@ -51,6 +54,17 @@ function Editor({ initialHtml, focusOnMount, onChange, invoiceAction, label = "M
   useEffect(() => {
     if (focusOnMount) ref.current?.focus();
   }, [focusOnMount]);
+
+  useEffect(() => {
+    const editor = ref.current;
+    if (!editor || !latestDispatch) return;
+    const heading = Array.from(editor.querySelectorAll("p > strong"))
+      .find((element) => element.textContent === "Estimated dispatch");
+    const line = heading?.parentElement;
+    if (!heading || !line || line.textContent === `Estimated dispatch ${latestDispatch}`) return;
+    line.replaceChildren(heading, ` ${latestDispatch}`);
+    onDispatchRefresh?.(editor.innerHTML);
+  }, [latestDispatch, onDispatchRefresh]);
 
   const run = (command: string, value?: string) => {
     ref.current?.focus();
@@ -91,7 +105,7 @@ function Editor({ initialHtml, focusOnMount, onChange, invoiceAction, label = "M
         aria-label={label}
         aria-multiline="true"
         data-placeholder="Write your message…"
-        className="min-h-36 break-words p-4 text-sm outline-none empty:before:pointer-events-none empty:before:text-muted-foreground empty:before:content-[attr(data-placeholder)] [&_ul]:list-disc [&_ol]:list-decimal [&_ul]:pl-6 [&_ol]:pl-6"
+        className="stitch-mail-editor min-h-36 break-words p-4 text-sm outline-none empty:before:pointer-events-none empty:before:text-muted-foreground empty:before:content-[attr(data-placeholder)] [&_ul]:list-disc [&_ol]:list-decimal [&_ul]:pl-6 [&_ol]:pl-6"
         onInput={() => updateMessage()}
       />
     </div>
@@ -126,6 +140,17 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
   const fileInput = useRef<HTMLInputElement>(null);
   const [subject, setSubject] = useState("");
   const [html, setHtml] = useState("");
+  const [manualInvoice, setManualInvoice] = useState(Boolean(initialInvoice?.saved));
+  const [savingInvoice, setSavingInvoice] = useState(false);
+  const [invoiceStatus, setInvoiceStatus] = useState("");
+  const dispatchPath = invoice ? `/api/admin/orders/${encodeURIComponent(invoice.orderId)}/dispatch-estimate` : "";
+  const { data: currentDispatch } = useQuery({
+    queryKey: [dispatchPath],
+    enabled: composing && Boolean(invoice) && !manualInvoice,
+    queryFn: () => readJson<{ estimate: string }>(dispatchPath),
+    refetchInterval: 15000,
+    refetchOnWindowFocus: "always",
+  });
   const [invoiceHtml, setInvoiceHtml] = useState(initialInvoice?.html ?? "");
   const [text, setText] = useState("");
   const [files, setFiles] = useState<PendingFile[]>([]);
@@ -135,7 +160,7 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
     const request = ++listRequest.current;
     const nextThreads = await readJson<MailThread[]>(`/api/admin/inbox?box=${nextBox}`);
     if (request !== listRequest.current) return;
-    setThreads(nextThreads.filter((thread) => getThreadMailbox(thread) === nextBox));
+    setThreads(nextThreads);
   };
 
   const switchBox = async (nextBox: Mailbox) => {
@@ -170,6 +195,8 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
 
   const resetComposer = () => {
     setInvoice(undefined);
+    setManualInvoice(false);
+    setInvoiceStatus("");
     setInvoiceHtml("");
     invoiceRequest.current++;
     setMatchingOrders([]);
@@ -261,11 +288,29 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
       if (request !== invoiceRequest.current) return;
       const draft = createInvoiceDraft(bundle.order, bundle.items, terms);
       setInvoice(draft);
+      setManualInvoice(Boolean(draft.saved));
+      setInvoiceStatus("");
       setInvoiceHtml(draft.html);
     } catch (err) {
       if (request === invoiceRequest.current) setError(errorText(err));
     } finally {
       if (request === invoiceRequest.current) setLoadingInvoice(false);
+    }
+  };
+
+  const saveInvoiceDraft = async () => {
+    if (!invoice || savingInvoice || sending) return;
+    setSavingInvoice(true);
+    setInvoiceStatus("");
+    setError("");
+    try {
+      await readJson(`/api/admin/orders/${encodeURIComponent(invoice.orderId)}/invoice-draft`, "PUT", { html: invoiceHtml });
+      setManualInvoice(true);
+      setInvoiceStatus("Invoice draft saved.");
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setSavingInvoice(false);
     }
   };
 
@@ -286,6 +331,7 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
         threadId: mode === "new" ? "" : selectedId,
         invoiceOrderId: mode === "new" ? invoice?.orderId : undefined,
         invoiceHtml: invoice ? invoiceHtml : undefined,
+        manualInvoice,
         attachments: files,
       });
       resetComposer();
@@ -358,7 +404,8 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
     }
   };
 
-  const selectedThreads = threads.filter((thread) => checkedIds.has(thread.threadId));
+  const selectableThreads = threads.filter((thread) => !thread.threadId.startsWith(ORDER_SENT_THREAD_PREFIX));
+  const selectedThreads = selectableThreads.filter((thread) => checkedIds.has(thread.threadId));
   const selectedCount = selectedThreads.length;
 
   const applyBulkAction = async (action: MailAction) => {
@@ -483,7 +530,17 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
         <section className="space-y-2" aria-label="Invoice attachment">
           <h3 className="text-sm font-semibold">Invoice attachment · STITCH-invoice-{invoice.invoiceNumber}.html</h3>
           <Editor key={invoice.orderId} label="Invoice content" initialHtml={invoice.html}
-            focusOnMount={false} onChange={setInvoiceHtml} />
+            latestDispatch={manualInvoice || savingInvoice ? undefined : currentDispatch?.estimate}
+            onDispatchRefresh={setInvoiceHtml} focusOnMount={false} onChange={(nextHtml) => {
+              setManualInvoice(true);
+              setInvoiceHtml(nextHtml);
+              setInvoiceStatus("");
+            }} />
+          <Button type="button" variant="outline" disabled={savingInvoice || sending}
+            onClick={() => void saveInvoiceDraft()}>
+            {savingInvoice ? "Saving invoice draft…" : "Save invoice draft"}
+          </Button>
+          {invoiceStatus && <p role="status" className="text-sm">{invoiceStatus}</p>}
         </section>
       )}
       {matchingOrders.length > 0 && (
@@ -516,7 +573,7 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
         </Button>
         <Button
           type="button"
-          disabled={sending || loadingInvoice || !to.trim()}
+          disabled={sending || savingInvoice || loadingInvoice || !to.trim()}
           onKeyDown={(event) => {
             if (event.key === "Enter" || event.key === " ") event.preventDefault();
           }}
@@ -556,17 +613,17 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
         <div className="rounded-3xl border border-border bg-white p-6">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <Button variant="outline" size="sm" className="rounded-xl" onClick={() => { setBundle(null); setSelectedId(null); setComposing(false); }}>All mail</Button>
-            <div className="flex flex-wrap gap-2">
+            {!selectedId.startsWith(ORDER_SENT_THREAD_PREFIX) && <div className="flex flex-wrap gap-2">
               <Button size="sm" variant="outline" className="rounded-xl" disabled={sending} onClick={() => moveConversation(box === "inbox" ? "archive" : "restore")}>{box === "inbox" ? "Archive" : "Move to inbox"}</Button>
               {!bundle.thread.spam && (
                 <Button size="sm" variant="outline" className="rounded-xl" disabled={sending} onClick={() => moveConversation("spam")}>Spam</Button>
               )}
               <Button size="sm" variant="outline" className="rounded-xl" disabled={sending} onClick={remove}>Delete</Button>
-            </div>
+            </div>}
           </div>
           <h2 className="font-display text-2xl font-bold">{bundle.thread.subject}</h2>
           <p className="text-sm text-muted-foreground">{bundle.thread.correspondent}</p>
-          {!bundle.thread.spam && !composing && <div className="mt-4 flex flex-wrap gap-2">
+          {!selectedId.startsWith(ORDER_SENT_THREAD_PREFIX) && !bundle.thread.spam && !composing && <div className="mt-4 flex flex-wrap gap-2">
             <Button size="sm" className="rounded-xl" onClick={() => startReply("reply")}>Reply</Button>
             <Button size="sm" variant="outline" className="rounded-xl" onClick={() => startReply("replyAll")}>Reply all</Button>
             <Button size="sm" variant="outline" className="rounded-xl" onClick={() => startReply("forward")}>Forward</Button>
@@ -630,11 +687,11 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
               <div className="flex flex-wrap items-center gap-3 p-4" aria-busy={bulkAction !== null}>
                 <label className="flex items-center gap-2 text-sm font-medium">
                   <Checkbox
-                    checked={selectedCount === threads.length ? true : selectedCount > 0 ? "indeterminate" : false}
+                    checked={selectableThreads.length > 0 && selectedCount === selectableThreads.length ? true : selectedCount > 0 ? "indeterminate" : false}
                     className="relative data-[state=indeterminate]:after:absolute data-[state=indeterminate]:after:inset-x-0.5 data-[state=indeterminate]:after:top-1/2 data-[state=indeterminate]:after:h-0.5 data-[state=indeterminate]:after:bg-current data-[state=indeterminate]:[&_svg]:hidden"
-                    disabled={bulkAction !== null}
+                    disabled={bulkAction !== null || selectableThreads.length === 0}
                     onCheckedChange={(checked) => setCheckedIds(new Set(
-                      checked === true ? threads.map(({ threadId }) => threadId) : [],
+                      checked === true ? selectableThreads.map(({ threadId }) => threadId) : [],
                     ))}
                   />
                   Select all
@@ -665,7 +722,7 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
                   <Checkbox
                     aria-label={`Select ${thread.subject} from ${thread.correspondent || "unknown sender"}`}
                     checked={checkedIds.has(thread.threadId)}
-                    disabled={bulkAction !== null}
+                    disabled={bulkAction !== null || thread.threadId.startsWith(ORDER_SENT_THREAD_PREFIX)}
                     onCheckedChange={(checked) => setCheckedIds((current) => {
                       const next = new Set(current);
                       if (checked === true) next.add(thread.threadId);

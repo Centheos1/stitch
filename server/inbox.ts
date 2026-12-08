@@ -1,10 +1,10 @@
-import { INVOICE_PAYMENT_PLACEHOLDER, invoicePaymentDue } from "@shared/invoice-terms";
+import { INVOICE_PAYMENT_PLACEHOLDER, dispatchEstimate, invoicePaymentDue } from "@shared/invoice-terms";
 import { INVOICE_LOGO_HTML, STITCH_LOGO_URL, isPaymentInvoice } from "@shared/branding";
 import { randomUUID } from "crypto";
 import { INBOX_FROM_ADDRESSES, PROBLEM_REPORT_SUBJECT, type MailAttachment, type OrderMessage } from "@shared/schema";
 import { deliver, makeMessageId, textToHtml } from "./mail";
 import { copyObject, deleteObjects, describeObject, objectKeys, putHtml, readBytes, readHtml, storeOutgoingUpload } from "./mail-files";
-import { htmlToText, renderMailHtml, sanitizeMailHtml } from "./mail-html";
+import { htmlToText, renderMailHtml, sanitizeMailHtml, styleStitchMail } from "./mail-html";
 import { storage } from "./storage";
 
 export class MailInputError extends Error {}
@@ -95,6 +95,7 @@ export async function sendInboxMail(input: {
   mode?: string;
   invoiceOrderId?: string;
   invoiceHtml?: string;
+  manualInvoice?: boolean;
   attachments?: { key: string; filename: string; contentType: string }[];
 }): Promise<{ threadId: string; message: OrderMessage }> {
   const invoiceNumber = input.invoiceOrderId && await storage.getReservedInvoiceNumber(input.invoiceOrderId);
@@ -106,24 +107,33 @@ export async function sendInboxMail(input: {
   const cc = parseAddressList(input.cc ?? "");
   const bcc = parseAddressList(input.bcc ?? "");
   if (to.length === 0) throw new MailInputError("Add a recipient.");
+  const invoiceOrder = input.invoiceOrderId
+    ? await storage.getOrder(input.invoiceOrderId, { includeMakingTimes: input.invoiceHtml !== undefined && !input.manualInvoice })
+    : undefined;
   if (input.invoiceOrderId) {
-    const bundle = await storage.getOrder(input.invoiceOrderId);
-    if (!bundle || to.length !== 1 || to[0] !== bundle.order.email.trim().toLowerCase()) {
+    if (!invoiceOrder || to.length !== 1 || to[0] !== invoiceOrder.order.email.trim().toLowerCase()) {
       throw new MailInputError("The email address in To must match the invoice.");
     }
   }
   if (to.length + cc.length + bcc.length > 20) throw new MailInputError("Too many recipients.");
   let invoiceContent: Buffer | undefined;
-  if (invoiceNumber && input.invoiceHtml !== undefined) {
-    const terms = await storage.getInvoiceTerms();
-    const invoiceHtml = sanitizeMailHtml(input.invoiceHtml.replace(
-      /<span data-invoice-due="true">[^<]*<\/span>/g, invoicePaymentDue(terms.days),
-    ));
+  if (invoiceNumber && invoiceOrder && input.invoiceHtml !== undefined) {
+    let draft = input.invoiceHtml;
+    if (!input.manualInvoice) {
+      const terms = await storage.getInvoiceTerms();
+      draft = draft.replace(
+        /<span data-invoice-due="true">[^<]*<\/span>/g, invoicePaymentDue(terms.days),
+      ).replace(
+        /<p>\s*<strong>Estimated dispatch<\/strong>[^<]*<\/p>/i,
+        `<p><strong>Estimated dispatch</strong> ${dispatchEstimate(invoiceOrder.items, terms.dispatchBufferDays)}</p>`,
+      );
+    }
+    const invoiceHtml = sanitizeMailHtml(draft, { editable: true, normalizeFont: true });
     const invoiceText = htmlToText(invoiceHtml);
     if (!invoiceText.trim() || invoiceText.includes(INVOICE_PAYMENT_PLACEHOLDER)) {
       throw new MailInputError("Complete the invoice and its payment details before sending.");
     }
-    invoiceContent = Buffer.from(`<!doctype html><html lang="en-AU"><head><meta charset="utf-8"><title>STITCH invoice ${invoiceNumber}</title></head><body>${invoiceHtml}</body></html>`);
+    invoiceContent = Buffer.from(`<!doctype html><html lang="en-AU"><head><meta charset="utf-8"><title>STITCH invoice ${invoiceNumber}</title></head><body>${styleStitchMail(invoiceHtml)}</body></html>`);
   }
   let draftHtml = (input.html ?? "").trim();
   const dueDateMarker = /<span data-invoice-due="true">[^<]*<\/span>/g;
@@ -132,7 +142,7 @@ export async function sendInboxMail(input: {
     const terms = await storage.getInvoiceTerms();
     draftHtml = draftHtml.replace(dueDateMarker, invoicePaymentDue(terms.days));
   }
-  const writtenHtml = sanitizeMailHtml(draftHtml);
+  const writtenHtml = sanitizeMailHtml(draftHtml, { editable: true, normalizeFont: true });
   const writtenText = ((hasDueDate ? htmlToText(writtenHtml) : input.text) || htmlToText(writtenHtml)).trim();
   if (!writtenText && !writtenHtml && !invoiceContent) throw new MailInputError("Write a message first.");
 
@@ -183,7 +193,7 @@ export async function sendInboxMail(input: {
   if (isPaymentInvoice(writtenText) && !body.includes(`src="${STITCH_LOGO_URL}"`)) {
     body = INVOICE_LOGO_HTML + body;
   }
-  const html = sanitizeMailHtml(`${body}${quote.html}`);
+  const html = `${styleStitchMail(body)}${sanitizeMailHtml(quote.html)}`;
   let deliveryHtml = html;
   const logoSrc = `src="${STITCH_LOGO_URL}"`;
   const logoCid = "stitch-invoice-logo@stitchhandmade.shop";

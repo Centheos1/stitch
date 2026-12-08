@@ -21,6 +21,7 @@ import {
   shippingSettingsSchema,
   getStockStatus,
   orderSchema,
+  ORDER_SENT_THREAD_PREFIX,
   orderItemSchema,
   orderMessageSchema,
   type Product,
@@ -63,8 +64,10 @@ export interface IStorage {
   quoteOrder(input: QuoteInput): Promise<{ subtotal: number; unitPrices: number[]; shippingAmount: number; totalAmount: number }>;
   createOrder(input: QuoteInput & { expectedTotal: number; expectedShipping: number }): Promise<{ order: Order; items: OrderItem[] }>;
   listOrders(): Promise<Order[]>;
-  getOrder(id: string, options?: { includeMakingTimes?: boolean }): Promise<{ order: Order; items: OrderItem[]; messages: OrderMessage[] } | undefined>;
+  getOrder(id: string, options?: { includeMakingTimes?: boolean; includeSentMail?: boolean }): Promise<{ order: Order; items: OrderItem[]; messages: OrderMessage[] } | undefined>;
   setOrderHistory(id: string, inHistory: boolean): Promise<void>;
+  getSavedInvoiceHtml(orderId: string): Promise<string | undefined>;
+  saveInvoiceHtml(orderId: string, html: string): Promise<void>;
   getReservedInvoiceNumber(orderId: string): Promise<string | undefined>;
   markOrderRead(id: string): Promise<void>;
   saveOrderMessage(orderId: string | undefined, message: OrderMessage): Promise<void>;
@@ -136,6 +139,23 @@ function toThread(item: Record<string, unknown>): MailThread {
     spam: item.spam === true,
     inHistory: item.inHistory === true,
   };
+}
+
+function orderSentThread(message: OrderMessage): MailThread {
+  return {
+    ...legacyThread(message),
+    threadId: ORDER_SENT_THREAD_PREFIX + message.id,
+    correspondent: message.to,
+    unreadCount: 0,
+    inHistory: true,
+  };
+}
+
+function invoiceReference(message: OrderMessage): string | undefined {
+  const file = message.attachments?.find(({ filename }) => /^STITCH-invoice-.*\.html$/i.test(filename));
+  return file?.filename.match(/^STITCH-invoice-(.+)\.html$/i)?.[1]
+    ?? message.subject.match(/^STITCH payment invoice (\S+)$/i)?.[1]
+    ?? message.text.match(/\bInvoice number\s+(INV-[a-f\d-]{12,36}|\d{6})(?![a-f\d-])/i)?.[1];
 }
 
 function legacyThread(message: OrderMessage): MailThread {
@@ -362,6 +382,22 @@ export class DynamoStorage implements IStorage {
     return invoiceTermsSchema.parse(Attributes);
   }
 
+  async getSavedInvoiceHtml(orderId: string): Promise<string | undefined> {
+    const { Item } = await doc.send(new GetCommand({
+      TableName: tableName, Key: { pk: `ORDER#${orderId}`, sk: "INVOICE" }, ConsistentRead: true,
+    }));
+    return typeof Item?.draftHtml === "string" ? Item.draftHtml : undefined;
+  }
+
+  async saveInvoiceHtml(orderId: string, html: string): Promise<void> {
+    await doc.send(new UpdateCommand({
+      TableName: tableName, Key: { pk: `ORDER#${orderId}`, sk: "INVOICE" },
+      ConditionExpression: "attribute_exists(invoiceNumber)",
+      UpdateExpression: "SET draftHtml = :html",
+      ExpressionAttributeValues: { ":html": html },
+    }));
+  }
+
   async getReservedInvoiceNumber(orderId: string): Promise<string | undefined> {
     const { Item } = await doc.send(new GetCommand({
       TableName: tableName, Key: { pk: `ORDER#${orderId}`, sk: "INVOICE" }, ConsistentRead: true,
@@ -566,7 +602,72 @@ export class DynamoStorage implements IStorage {
     return orders.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
-  async getOrder(id: string, { includeMakingTimes = false } = {}): Promise<{ order: Order; items: OrderItem[]; messages: OrderMessage[] } | undefined> {
+  private async scanSentMail(includeInvoiceNumbers = false) {
+    const messages: OrderMessage[] = [];
+    const invoiceNumbers = new Map<string, string>();
+    let cursor: Record<string, unknown> | undefined;
+    do {
+      const result = await doc.send(new ScanCommand({
+        TableName: tableName,
+        ExclusiveStartKey: cursor,
+        FilterExpression: includeInvoiceNumbers
+          ? "(begins_with(sk, :message) AND #direction = :out) OR (begins_with(pk, :order) AND sk = :invoice)"
+          : "begins_with(sk, :message) AND #direction = :out",
+        ExpressionAttributeNames: { "#direction": "direction" },
+        ExpressionAttributeValues: {
+          ":message": "MSG#", ":out": "out",
+          ...(includeInvoiceNumbers ? { ":order": "ORDER#", ":invoice": "INVOICE" } : {}),
+        },
+      }));
+      for (const row of result.Items ?? []) {
+        const key = String(row.pk);
+        if (row.sk === "INVOICE" && typeof row.invoiceNumber === "string") {
+          invoiceNumbers.set(key.slice("ORDER#".length), row.invoiceNumber);
+        } else if (row.delivered !== false && (key.startsWith("ORDER#") || key.startsWith("THREAD#"))) {
+          const message = toMessage(row);
+          messages.push(key.startsWith("ORDER#") ? { ...message, orderId: key.slice("ORDER#".length) } : message);
+        }
+      }
+      cursor = result.LastEvaluatedKey;
+    } while (cursor);
+    return { messages, invoiceNumbers };
+  }
+
+  private async sentMailByOrder(orders: Order[]) {
+    const { messages, invoiceNumbers } = await this.scanSentMail(true);
+    const byId = new Map(orders.map((order) => [order.id, order]));
+    const references = new Map<string, Set<Order>>();
+    const normalize = (reference: string) => reference.toUpperCase().replace(/^INV-/, "").replaceAll("-", "");
+    for (const order of orders) {
+      const id = normalize(order.id);
+      const number = invoiceNumbers.get(order.id);
+      const keys = [id, id.slice(0, 12)];
+      if (number) keys.push(number, number === "000002" ? String(FIRST_INVOICE_NUMBER) : number);
+      for (const key of keys) {
+        const matching = references.get(key) ?? new Set<Order>();
+        matching.add(order);
+        references.set(key, matching);
+      }
+    }
+    const byOrder = new Map<string, OrderMessage[]>();
+    for (const message of messages) {
+      let order = message.orderId ? byId.get(message.orderId) : undefined;
+      if (!message.orderId) {
+        const reference = invoiceReference(message);
+        const recipient = message.to.trim().toLowerCase();
+        const matches = reference ? [...(references.get(normalize(reference)) ?? [])]
+          .filter((candidate) => candidate.email.trim().toLowerCase() === recipient) : [];
+        if (matches.length === 1) order = matches[0];
+      }
+      if (!order) continue;
+      const list = byOrder.get(order.id) ?? [];
+      list.push(message);
+      byOrder.set(order.id, list);
+    }
+    return byOrder;
+  }
+
+  async getOrder(id: string, { includeMakingTimes = false, includeSentMail = false } = {}): Promise<{ order: Order; items: OrderItem[]; messages: OrderMessage[] } | undefined> {
     const rows = await queryAll({
       KeyConditionExpression: "pk = :pk",
       ExpressionAttributeValues: { ":pk": `ORDER#${id}` },
@@ -588,14 +689,14 @@ export class DynamoStorage implements IStorage {
         }
       }
     }
-    return {
-      order: toOrder(meta),
-      items,
-      messages: rows
-        .filter((row) => String(row.sk).startsWith("MSG#"))
-        .map(toMessage)
-        .sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
-    };
+    const order = toOrder(meta);
+    const messages = rows.filter((row) => String(row.sk).startsWith("MSG#")).map(toMessage);
+    if (includeSentMail) {
+      const sent = (await this.sentMailByOrder([order])).get(id) ?? [];
+      const ids = new Set(messages.map((message) => message.id));
+      messages.push(...sent.filter((message) => !ids.has(message.id)));
+    }
+    return { order, items, messages: messages.sort((a, b) => a.createdAt.localeCompare(b.createdAt)) };
   }
 
   async setOrderHistory(id: string, inHistory: boolean): Promise<void> {
@@ -644,19 +745,27 @@ export class DynamoStorage implements IStorage {
   }
 
   async listMailThreads(box: Mailbox): Promise<MailThread[]> {
-    const [rows, legacy] = await Promise.all([
+    const [rows, legacy, sent] = await Promise.all([
       queryAll({
         KeyConditionExpression: "pk = :pk AND begins_with(sk, :sk)",
         ExpressionAttributeValues: { ":pk": "MAILBOX#inbox", ":sk": "THREAD#" },
       }),
       this.listUnmatchedMail(),
+      box === "history" ? this.scanSentMail() : undefined,
     ]);
+    const sentThreadIds = new Set(sent?.messages.flatMap(({ threadId }) => threadId ? [threadId] : []));
     return [...rows.map(toThread), ...legacy.map(legacyThread)]
-      .filter((thread) => getThreadMailbox(thread) === box)
+      .filter((thread) => getThreadMailbox(thread) === box || (box === "history" && sentThreadIds.has(thread.threadId)))
+      .concat(sent?.messages.filter((message) => message.orderId && !message.threadId).map(orderSentThread) ?? [])
       .sort((a, b) => b.lastMessageAt.localeCompare(a.lastMessageAt));
   }
 
   async getMailThread(threadId: string): Promise<{ thread: MailThread; messages: OrderMessage[] } | undefined> {
+    if (threadId.startsWith(ORDER_SENT_THREAD_PREFIX)) {
+      const message = await this.getMailMessage(threadId.slice(ORDER_SENT_THREAD_PREFIX.length));
+      if (!message?.orderId || message.threadId || message.direction !== "out" || message.delivered === false) return undefined;
+      return { thread: orderSentThread(message), messages: [message] };
+    }
     if (threadId.startsWith("unmatched-")) {
       const id = threadId.slice("unmatched-".length);
       const message = (await this.listUnmatchedMail()).find((entry) => entry.id === id);
@@ -707,7 +816,7 @@ export class DynamoStorage implements IStorage {
     message: OrderMessage;
     invoiceOrderId?: string;
   }): Promise<void> {
-    const message: OrderMessage = { ...input.message, threadId: input.threadId };
+    const message: OrderMessage = { ...input.message, threadId: input.threadId, orderId: input.invoiceOrderId };
     const pk = `THREAD#${input.threadId}`;
     const sk = `MSG#${message.createdAt}#${message.id}`;
     const writes: NonNullable<ConstructorParameters<typeof TransactWriteCommand>[0]["TransactItems"]> = [
@@ -750,17 +859,6 @@ export class DynamoStorage implements IStorage {
         },
       },
     });
-    if (input.invoiceOrderId && message.delivered === true) {
-      writes.push({
-        Update: {
-          TableName: tableName,
-          Key: { pk: `ORDER#${input.invoiceOrderId}`, sk: "META" },
-          UpdateExpression: "SET inHistory = :inHistory",
-          ConditionExpression: "attribute_exists(pk)",
-          ExpressionAttributeValues: { ":inHistory": true },
-        },
-      });
-    }
     const command = new TransactWriteCommand({ TransactItems: writes, ClientRequestToken: message.id });
     for (let attempt = 0; ; attempt += 1) {
       try {
@@ -808,7 +906,7 @@ export class DynamoStorage implements IStorage {
   }
 
   async markThreadRead(threadId: string): Promise<void> {
-    if (threadId.startsWith("unmatched-")) return;
+    if (threadId.startsWith("unmatched-") || threadId.startsWith(ORDER_SENT_THREAD_PREFIX)) return;
     await doc.send(new UpdateCommand({
       TableName: tableName,
       Key: { pk: "MAILBOX#inbox", sk: `THREAD#${threadId}` },
@@ -818,6 +916,7 @@ export class DynamoStorage implements IStorage {
   }
 
   async deleteMailThread(threadId: string): Promise<OrderMessage[]> {
+    if (threadId.startsWith(ORDER_SENT_THREAD_PREFIX)) return [];
     const found = await this.getMailThread(threadId);
     if (!found) return [];
     if (threadId.startsWith("unmatched-")) {

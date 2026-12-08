@@ -56,7 +56,7 @@ export function OrdersPanel({ onReviewInvoice }: { onReviewInvoice: (draft: Invo
     const request = ++orderRequest.current;
     setSelectedId(id);
     setError("");
-    const next = await readJson<OrderBundle>(`/api/admin/orders/${id}`);
+    const next = await readJson<OrderBundle>(`/api/admin/orders/${id}?includeSent=true`);
     if (request !== orderRequest.current) return;
     setBundle(next);
     setOrders((current) => current.map((order) => order.id === id ? { ...order, unreadCount: 0 } : order));
@@ -279,9 +279,9 @@ export function OrdersPanel({ onReviewInvoice }: { onReviewInvoice: (draft: Invo
               <div className="flex flex-wrap items-center gap-3 p-4" aria-busy={moving}>
                 <label className="flex items-center gap-2 text-sm font-medium">
                   <Checkbox
-                    checked={selectedCount === visibleOrders.length ? true : selectedCount > 0 ? "indeterminate" : false}
+                    checked={visibleOrders.length > 0 && selectedCount === visibleOrders.length ? true : selectedCount > 0 ? "indeterminate" : false}
                     className="relative data-[state=indeterminate]:after:absolute data-[state=indeterminate]:after:inset-x-0.5 data-[state=indeterminate]:after:top-1/2 data-[state=indeterminate]:after:h-0.5 data-[state=indeterminate]:after:bg-current data-[state=indeterminate]:[&_svg]:hidden"
-                    disabled={moving}
+                    disabled={moving || visibleOrders.length === 0}
                     onCheckedChange={(checked) => setCheckedIds(new Set(checked === true ? visibleOrders.map(({ id }) => id) : []))}
                   />
                   Select all

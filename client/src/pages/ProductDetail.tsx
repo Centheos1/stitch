@@ -183,7 +183,7 @@ export default function ProductDetail() {
     }
   };
 
-  const showHandmadeNote = product.id === "8" || product.id === "9"; // Christmas wreath and Nativity scene.
+  const isWreathOrNativity = product.id === "8" || isNativity;
 
   return (
     <div className="min-h-screen py-12">
@@ -269,11 +269,14 @@ export default function ProductDetail() {
                   {product.description}
                 </p>
               )}
-              <p className="mb-4 border-t border-border pt-6 text-sm font-semibold">
-                <StockLabel product={product} />
-              </p>
+              <div className="mb-4 space-y-2 border-t border-border pt-6 text-sm">
+                {isWreathOrNativity && (
+                  <p>As this item is made to order, any orders placed for this item after 8/Dec/2026 will not be guaranteed to arrive before the 25/Dec/2026.</p>
+                )}
+                <p className="font-semibold"><StockLabel product={product} /></p>
+              </div>
 
-              {(product.madeFrom?.trim() || product.measurements || showHandmadeNote) && (
+              {(product.madeFrom?.trim() || product.measurements || isWreathOrNativity) && (
                 <Collapsible key={product.id} className="mb-6">
                   <CollapsibleTrigger asChild>
                     <Button type="button" variant="outline" className="group rounded-xl">
@@ -292,7 +295,7 @@ export default function ProductDetail() {
                         <span className="font-semibold text-foreground">Approximate measurements: </span>{product.measurements}
                       </p>
                     )}
-                    {showHandmadeNote && (
+                    {isWreathOrNativity && (
                       <p>
                         As all items are handmade, items may vary in size and colouring. We do our best to keep everything as similar as possible. This variance is what makes each item unique and gives it character.
                       </p>

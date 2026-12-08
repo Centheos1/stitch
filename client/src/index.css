@@ -80,3 +80,9 @@
     @apply transition-transform duration-300 ease-out hover:-translate-y-1.5 hover:shadow-xl;
   }
 }
+
+.stitch-mail-editor,
+.stitch-mail-editor * {
+  font-family: var(--font-body) !important;
+  font-size: 0.875rem !important;
+}

@@ -130,6 +130,8 @@ export const mailAttachmentSchema = z.object({
   contentId: z.string().optional(),
 });
 
+export const ORDER_SENT_THREAD_PREFIX = "sent-order-";
+
 export const orderMessageSchema = z.object({
   id: z.string(),
   orderId: z.string().optional(),
