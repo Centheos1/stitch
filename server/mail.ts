@@ -3,6 +3,7 @@ import MailComposer from "nodemailer/lib/mail-composer/index.js";
 import { randomUUID } from "crypto";
 import { INBOX_FROM_ADDRESSES } from "@shared/schema";
 import { logError } from "./logging";
+import { styleStitchMail } from "./mail-html";
 
 const client = new SESv2Client({
   region: process.env.AWS_REGION || "ap-southeast-2",
@@ -10,6 +11,7 @@ const client = new SESv2Client({
 
 export const MAIL_DOMAIN = process.env.ORDER_DOMAIN || "stitchhandmade.shop";
 export const MAIL_FROM = process.env.MAIL_FROM || `orders@${MAIL_DOMAIN}`;
+export const ORDER_CONFIRMATION_SUBJECT = "Your STITCH request";
 
 const DISPLAY_NAMES: Record<string, string> = {
   [MAIL_FROM]: "Stitch Handmade",
@@ -27,7 +29,7 @@ export function makeMessageId(): string {
   return `<${randomUUID()}@${MAIL_DOMAIN}>`;
 }
 
-export function textToHtml(text: string): string {
+export function textToHtml(text: string, useStitchFont = false): string {
   const escaped = text
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -36,6 +38,7 @@ export function textToHtml(text: string): string {
     .split(/\n{2,}/)
     .map((paragraph) => `<p>${paragraph.replace(/\n/g, "<br>")}</p>`)
     .join("");
+  if (useStitchFont) return `<!DOCTYPE html><html><body>${styleStitchMail(paragraphs)}</body></html>`;
   return `<!DOCTYPE html><html><body style="font-family:Georgia,serif;font-size:16px;color:#222;line-height:1.5">${paragraphs}</body></html>`;
 }
 

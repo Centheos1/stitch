@@ -2,7 +2,7 @@ import { INVOICE_PAYMENT_PLACEHOLDER, dispatchEstimate, invoicePaymentDue } from
 import { INVOICE_LOGO_HTML, STITCH_LOGO_URL, isPaymentInvoice } from "@shared/branding";
 import { randomUUID } from "crypto";
 import { INBOX_FROM_ADDRESSES, PROBLEM_REPORT_SUBJECT, type MailAttachment, type OrderMessage } from "@shared/schema";
-import { deliver, makeMessageId, textToHtml } from "./mail";
+import { deliver, makeMessageId, ORDER_CONFIRMATION_SUBJECT, textToHtml } from "./mail";
 import { copyObject, deleteObjects, describeObject, objectKeys, putHtml, readBytes, readHtml, storeOutgoingUpload } from "./mail-files";
 import { htmlToText, renderMailHtml, sanitizeMailHtml, styleStitchMail } from "./mail-html";
 import { storage } from "./storage";
@@ -116,7 +116,7 @@ export async function sendInboxMail(input: {
     }
   }
   if (to.length + cc.length + bcc.length > 20) throw new MailInputError("Too many recipients.");
-  let invoiceContent: Buffer | undefined;
+  let invoice: { html: string; text: string } | undefined;
   if (invoiceNumber && invoiceOrder && input.invoiceHtml !== undefined) {
     let draft = input.invoiceHtml;
     if (!input.manualInvoice) {
@@ -133,7 +133,7 @@ export async function sendInboxMail(input: {
     if (!invoiceText.trim() || invoiceText.includes(INVOICE_PAYMENT_PLACEHOLDER)) {
       throw new MailInputError("Complete the invoice and its payment details before sending.");
     }
-    invoiceContent = Buffer.from(`<!doctype html><html lang="en-AU"><head><meta charset="utf-8"><title>STITCH invoice ${invoiceNumber}</title></head><body>${styleStitchMail(invoiceHtml)}</body></html>`);
+    invoice = { html: invoiceHtml, text: invoiceText };
   }
   let draftHtml = (input.html ?? "").trim();
   const dueDateMarker = /<span data-invoice-due="true">[^<]*<\/span>/g;
@@ -144,7 +144,7 @@ export async function sendInboxMail(input: {
   }
   const writtenHtml = sanitizeMailHtml(draftHtml, { editable: true, normalizeFont: true });
   const writtenText = ((hasDueDate ? htmlToText(writtenHtml) : input.text) || htmlToText(writtenHtml)).trim();
-  if (!writtenText && !writtenHtml && !invoiceContent) throw new MailInputError("Write a message first.");
+  if (!writtenText && !writtenHtml && !invoice) throw new MailInputError("Write a message first.");
 
   const mode = input.mode === "reply" || input.mode === "replyAll" || input.mode === "forward" ? input.mode : "new";
   let threadId = input.threadId?.trim() || "";
@@ -166,7 +166,7 @@ export async function sendInboxMail(input: {
     }
     const quotedMessage = existing.messages[existing.messages.length - 1];
     quote = await quoteOriginal(quotedMessage);
-    if (mode === "forward") carried = quotedMessage.attachments ?? [];
+    if (mode === "forward") carried = (quotedMessage.attachments ?? []).filter((file) => !file.archiveOnly);
     if (!subject) subject = existing.thread.subject;
     if (mode !== "forward" && !/^re:/i.test(subject)) subject = `Re: ${subject}`;
     if (mode === "forward" && !/^fwd:/i.test(subject)) subject = `Fwd: ${subject}`;
@@ -188,11 +188,12 @@ export async function sendInboxMail(input: {
     if (!subject) throw new MailInputError("Add a subject.");
   }
 
-  const text = [writtenText, quote.text].filter(Boolean).join("\n\n");
-  let body = writtenHtml || textToHtml(writtenText);
+  const text = [writtenText, invoice?.text, quote.text].filter(Boolean).join("\n\n");
+  let body = writtenHtml || (writtenText ? sanitizeMailHtml(textToHtml(writtenText)) : "");
   if (isPaymentInvoice(writtenText) && !body.includes(`src="${STITCH_LOGO_URL}"`)) {
     body = INVOICE_LOGO_HTML + body;
   }
+  if (invoice) body = [body, invoice.html].filter(Boolean).join("<hr>");
   const html = `${styleStitchMail(body)}${sanitizeMailHtml(quote.html)}`;
   let deliveryHtml = html;
   const logoSrc = `src="${STITCH_LOGO_URL}"`;
@@ -217,18 +218,20 @@ export async function sendInboxMail(input: {
     await copyObject(file.key, key);
     copies.push({ ...file, id, key });
   }
-  if (copies.reduce((sum, file) => sum + file.size, invoiceContent?.length ?? 0) > 10 * 1024 * 1024) {
+  if (copies.reduce((sum, file) => sum + file.size, 0) > 10 * 1024 * 1024) {
     throw new MailInputError("Attachments must be 10 MB or smaller.");
-  }
-  if (invoiceContent) {
-    const invoiceFile = await storeOutgoingUpload("text/html", `STITCH-invoice-${invoiceNumber}.html`, invoiceContent);
-    copies.push({ ...invoiceFile, id: randomUUID(), size: invoiceContent.length });
   }
   const payload = await Promise.all(copies.map(async (file) => ({
     filename: file.filename,
     contentType: file.contentType,
     content: await readBytes(file.key),
   })));
+
+  if (invoice) {
+    const content = Buffer.from(`<!doctype html><html lang="en-AU"><head><meta charset="utf-8"><title>STITCH invoice ${invoiceNumber}</title></head><body>${styleStitchMail(invoice.html)}</body></html>`);
+    const file = await storeOutgoingUpload("text/html", `STITCH-invoice-${invoiceNumber}.html`, content);
+    copies.push({ ...file, id: randomUUID(), size: content.length, archiveOnly: true });
+  }
 
   const id = randomUUID();
   const htmlKey = await putHtml(id, html);
@@ -284,6 +287,9 @@ export async function sendInboxMail(input: {
 }
 
 export async function messageHtml(message: OrderMessage): Promise<string> {
+  if (message.direction === "out" && message.kind === "order" && message.subject === ORDER_CONFIRMATION_SUBJECT) {
+    return renderMailHtml(textToHtml(message.text, true), []);
+  }
   const html = message.htmlKey ? await readHtml(message.htmlKey) : message.htmlBody || textToHtml(message.text);
   return renderMailHtml(html, message.attachments ?? []);
 }

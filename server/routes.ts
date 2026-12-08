@@ -7,7 +7,7 @@ import { api, orderQuoteInput } from "@shared/routes";
 import { z } from "zod";
 import { createImageUpload } from "./images";
 import { changePassword, login, logout, requireAdmin } from "./auth";
-import { deliver, MAIL_FROM, replyAddress, textToHtml } from "./mail";
+import { deliver, MAIL_FROM, ORDER_CONFIRMATION_SUBJECT, replyAddress, textToHtml } from "./mail";
 import { putHtml, readBytes, storeOutgoingUpload, deleteObjects } from "./mail-files";
 import { MailInputError, messageHtml, removeThread, saveContactMessage, sendInboxMail } from "./inbox";
 import { mailboxSchema, shippingSettingsSchema, type OrderMessage } from "@shared/schema";
@@ -236,7 +236,7 @@ export async function registerRoutes(
       await sendOrderNote({
         orderId: order.id,
         to: order.email,
-        subject: "Your STITCH request",
+        subject: ORDER_CONFIRMATION_SUBJECT,
         text,
         kind: "order",
       }).catch((err) => {
@@ -637,7 +637,7 @@ async function sendOrderNote(input: {
   kind: string;
   inReplyTo?: string;
 }): Promise<OrderMessage> {
-  const html = textToHtml(input.text);
+  const html = textToHtml(input.text, input.kind === "order" && input.subject === ORDER_CONFIRMATION_SUBJECT);
   const delivery = await deliver({
     from: MAIL_FROM,
     to: [input.to],

@@ -122,6 +122,7 @@ export const orderItemSchema = z.object({
 });
 
 export const mailAttachmentSchema = z.object({
+  archiveOnly: z.boolean().optional(),
   id: z.string(),
   filename: z.string(),
   contentType: z.string(),

@@ -527,8 +527,8 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
         focusOnMount={mode === "reply" || mode === "replyAll"}
         onChange={(nextHtml, nextText) => { setHtml(nextHtml); setText(nextText); }} />
       {invoice && (
-        <section className="space-y-2" aria-label="Invoice attachment">
-          <h3 className="text-sm font-semibold">Invoice attachment · STITCH-invoice-{invoice.invoiceNumber}.html</h3>
+        <section className="space-y-2" aria-label="Invoice">
+          <h3 className="text-sm font-semibold">Invoice {invoice.invoiceNumber} · Shown in the email</h3>
           <Editor key={invoice.orderId} label="Invoice content" initialHtml={invoice.html}
             latestDispatch={manualInvoice || savingInvoice ? undefined : currentDispatch?.estimate}
             onDispatchRefresh={setInvoiceHtml} focusOnMount={false} onChange={(nextHtml) => {
@@ -707,6 +707,12 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
                       <Button size="sm" variant="outline" disabled={bulkAction !== null}
                         onClick={() => void applyBulkAction("history")}>
                         History selected
+                      </Button>
+                    )}
+                    {box !== "spam" && (
+                      <Button size="sm" variant="outline" disabled={bulkAction !== null}
+                        onClick={() => void applyBulkAction("spam")}>
+                        Spam selected
                       </Button>
                     )}
                     <Button size="sm" variant="outline" className="text-destructive" disabled={bulkAction !== null}
