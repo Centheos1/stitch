@@ -303,18 +303,20 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/admin/inbox/:threadId/spam", requireAdmin, async (req, res) => {
-    try {
-      await storage.moveMailThread(String(req.params.threadId), "spam");
-      res.json({ success: true });
-    } catch (error) {
-      if (error instanceof Error && (error.name === "ConditionalCheckFailedException" || error.message === "Message not found")) {
-        return res.status(404).json({ message: "That conversation was not found." });
+  for (const folder of ["spam", "test"] as const) {
+    app.post(`/api/admin/inbox/:threadId/${folder}`, requireAdmin, async (req, res) => {
+      try {
+        await storage.moveMailThread(String(req.params.threadId), folder);
+        res.json({ success: true });
+      } catch (error) {
+        if (error instanceof Error && (error.name === "ConditionalCheckFailedException" || error.message === "Message not found")) {
+          return res.status(404).json({ message: "That conversation was not found." });
+        }
+        logError(`Move mail to ${folder}`, error);
+        res.status(500).json({ message: `Could not move the conversation to ${folder === "spam" ? "Spam" : "Test"}.` });
       }
-      logError("Move mail to spam", error);
-      res.status(500).json({ message: "Could not move the conversation to Spam." });
-    }
-  });
+    });
+  }
 
   app.post("/api/admin/inbox/:threadId/history", requireAdmin, async (req, res) => {
     try {

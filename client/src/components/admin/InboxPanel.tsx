@@ -11,13 +11,13 @@ import { ORDER_SENT_THREAD_PREFIX, INBOX_FROM_ADDRESSES, PROBLEM_REPORT_SUBJECT,
 import { AttachmentList, MailBody } from "@/components/admin/MailBody";
 import { Loader2, Paperclip, Send, X } from "lucide-react";
 
-const mailboxes = { inbox: "Inbox", archive: "Archive", spam: "Spam" } as const;
-type MailAction = "archive" | "restore" | "history" | "spam" | "delete";
+const mailboxes = { inbox: "Inbox", archive: "Archive", spam: "Spam", test: "Test" } as const;
+type MailAction = "archive" | "restore" | "history" | "spam" | "test" | "delete";
 
 function changeThread(threadId: string, action: MailAction) {
   const path = `/api/admin/inbox/${encodeURIComponent(threadId)}`;
   if (action === "delete") return readJson(path, "DELETE");
-  if (action === "history" || action === "spam") return readJson(`${path}/${action}`, "POST");
+  if (action === "history" || action === "spam" || action === "test") return readJson(`${path}/${action}`, "POST");
   return readJson(`${path}/archive`, "POST", { archived: action === "archive" });
 }
 
@@ -372,13 +372,14 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
     setBcc("");
   };
 
-  const moveConversation = async (action: "archive" | "restore" | "spam") => {
+  const moveConversation = async (action: "archive" | "restore" | "spam" | "test") => {
     if (!selectedId || sending || (composing && !closeComposer())) return;
     setSending(true);
     setError("");
     try {
       await changeThread(selectedId, action);
       if (action === "spam") setBulkStatus("Conversation moved to Spam.");
+      if (action === "test") setBulkStatus("Conversation moved to Test.");
       setBundle(null);
       setSelectedId(null);
       await load();
@@ -404,8 +405,7 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
     }
   };
 
-  const selectableThreads = threads.filter((thread) => !thread.threadId.startsWith(ORDER_SENT_THREAD_PREFIX));
-  const selectedThreads = selectableThreads.filter((thread) => checkedIds.has(thread.threadId));
+  const selectedThreads = threads.filter((thread) => checkedIds.has(thread.threadId));
   const selectedCount = selectedThreads.length;
 
   const applyBulkAction = async (action: MailAction) => {
@@ -433,7 +433,7 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
         .filter(({ threadId }) => !completed.has(threadId))
         .map(({ threadId }) => threadId)));
 
-      const verb = { archive: "Archived", restore: "Moved to inbox", history: "Moved to History", spam: "Moved to Spam", delete: "Deleted" }[action];
+      const verb = { archive: "Archived", restore: "Moved to inbox", history: "Moved to History", spam: "Moved to Spam", test: "Moved to Test", delete: "Deleted" }[action];
       if (completed.size > 0) {
         setBulkStatus(`${verb} ${completed.size} ${completed.size === 1 ? "conversation" : "conversations"}.`);
       }
@@ -613,13 +613,18 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
         <div className="rounded-3xl border border-border bg-white p-6">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <Button variant="outline" size="sm" className="rounded-xl" onClick={() => { setBundle(null); setSelectedId(null); setComposing(false); }}>All mail</Button>
-            {!selectedId.startsWith(ORDER_SENT_THREAD_PREFIX) && <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap gap-2">
               <Button size="sm" variant="outline" className="rounded-xl" disabled={sending} onClick={() => moveConversation(box === "inbox" ? "archive" : "restore")}>{box === "inbox" ? "Archive" : "Move to inbox"}</Button>
               {!bundle.thread.spam && (
                 <Button size="sm" variant="outline" className="rounded-xl" disabled={sending} onClick={() => moveConversation("spam")}>Spam</Button>
               )}
-              <Button size="sm" variant="outline" className="rounded-xl" disabled={sending} onClick={remove}>Delete</Button>
-            </div>}
+              {!bundle.thread.spam && !bundle.thread.inTest && (
+                <Button size="sm" variant="outline" className="rounded-xl" disabled={sending} onClick={() => moveConversation("test")}>Test</Button>
+              )}
+              {!selectedId.startsWith(ORDER_SENT_THREAD_PREFIX) && (
+                <Button size="sm" variant="outline" className="rounded-xl" disabled={sending} onClick={remove}>Delete</Button>
+              )}
+            </div>
           </div>
           <h2 className="font-display text-2xl font-bold">{bundle.thread.subject}</h2>
           <p className="text-sm text-muted-foreground">{bundle.thread.lastSender || bundle.thread.correspondent}</p>
@@ -681,17 +686,17 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
       ) : composing ? null : (
         <div className="overflow-hidden rounded-3xl border border-border bg-white">
           {threads.length === 0 ? (
-            <p className="p-8 text-center text-muted-foreground">{{ spam: "No spam messages.", archive: "Nothing is archived.", history: "No conversations in History.", inbox: "The inbox is empty." }[box]}</p>
+            <p className="p-8 text-center text-muted-foreground">{{ spam: "No spam messages.", test: "No test conversations.", archive: "Nothing is archived.", history: "No conversations in History.", inbox: "The inbox is empty." }[box]}</p>
           ) : (
             <div className="divide-y">
               <div className="flex flex-wrap items-center gap-3 p-4" aria-busy={bulkAction !== null}>
                 <label className="flex items-center gap-2 text-sm font-medium">
                   <Checkbox
-                    checked={selectableThreads.length > 0 && selectedCount === selectableThreads.length ? true : selectedCount > 0 ? "indeterminate" : false}
+                    checked={threads.length > 0 && selectedCount === threads.length ? true : selectedCount > 0 ? "indeterminate" : false}
                     className="relative data-[state=indeterminate]:after:absolute data-[state=indeterminate]:after:inset-x-0.5 data-[state=indeterminate]:after:top-1/2 data-[state=indeterminate]:after:h-0.5 data-[state=indeterminate]:after:bg-current data-[state=indeterminate]:[&_svg]:hidden"
-                    disabled={bulkAction !== null || selectableThreads.length === 0}
+                    disabled={bulkAction !== null || threads.length === 0}
                     onCheckedChange={(checked) => setCheckedIds(new Set(
-                      checked === true ? selectableThreads.map(({ threadId }) => threadId) : [],
+                      checked === true ? threads.map(({ threadId }) => threadId) : [],
                     ))}
                   />
                   Select all
@@ -709,16 +714,24 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
                         History selected
                       </Button>
                     )}
+                    {box !== "spam" && box !== "test" && (
+                      <Button size="sm" variant="outline" disabled={bulkAction !== null}
+                        onClick={() => void applyBulkAction("test")}>
+                        Test selected
+                      </Button>
+                    )}
                     {box !== "spam" && (
                       <Button size="sm" variant="outline" disabled={bulkAction !== null}
                         onClick={() => void applyBulkAction("spam")}>
                         Spam selected
                       </Button>
                     )}
-                    <Button size="sm" variant="outline" className="text-destructive" disabled={bulkAction !== null}
-                      onClick={() => void applyBulkAction("delete")}>
-                      Delete selected
-                    </Button>
+                    {selectedThreads.every(({ threadId }) => !threadId.startsWith(ORDER_SENT_THREAD_PREFIX)) && (
+                      <Button size="sm" variant="outline" className="text-destructive" disabled={bulkAction !== null}
+                        onClick={() => void applyBulkAction("delete")}>
+                        Delete selected
+                      </Button>
+                    )}
                     {bulkAction && <Loader2 aria-label="Updating conversations" className="h-4 w-4 animate-spin" />}
                   </>
                 )}
@@ -728,7 +741,7 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
                   <Checkbox
                     aria-label={`Select ${thread.subject} from ${thread.lastSender || thread.correspondent || "unknown sender"}`}
                     checked={checkedIds.has(thread.threadId)}
-                    disabled={bulkAction !== null || thread.threadId.startsWith(ORDER_SENT_THREAD_PREFIX)}
+                    disabled={bulkAction !== null}
                     onCheckedChange={(checked) => setCheckedIds((current) => {
                       const next = new Set(current);
                       if (checked === true) next.add(thread.threadId);

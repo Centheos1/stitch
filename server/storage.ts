@@ -121,8 +121,10 @@ function toOrderItem(item: Record<string, unknown>): OrderItem {
 }
 
 function toMessage(item: Record<string, unknown>): OrderMessage {
+  const key = String(item.pk);
   return orderMessageSchema.parse({
     ...item,
+    orderId: key.startsWith("ORDER#") ? key.slice("ORDER#".length) : item.orderId,
     attachments: Array.isArray(item.attachments) ? item.attachments : undefined,
   });
 }
@@ -139,6 +141,7 @@ function toThread(item: Record<string, unknown>): MailThread {
     archived: item.archived === true,
     spam: item.spam === true,
     inHistory: item.inHistory === true,
+    inTest: item.inTest === true,
   };
 }
 
@@ -148,7 +151,8 @@ function orderSentThread(message: OrderMessage): MailThread {
     threadId: ORDER_SENT_THREAD_PREFIX + message.id,
     correspondent: message.to,
     unreadCount: 0,
-    inHistory: true,
+    archived: false,
+    inHistory: false,
   };
 }
 
@@ -171,6 +175,7 @@ function legacyThread(message: OrderMessage): MailThread {
     archived: message.archived === true,
     spam: message.spam === true,
     inHistory: message.inHistory === true,
+    inTest: message.inTest === true,
   };
 }
 
@@ -604,7 +609,7 @@ export class DynamoStorage implements IStorage {
     return orders.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
-  private async scanSentMail(includeInvoiceNumbers = false) {
+  private async scanSentMail(includeInvoiceNumbers = false, messageId?: string) {
     const messages: OrderMessage[] = [];
     const invoiceNumbers = new Map<string, string>();
     let cursor: Record<string, unknown> | undefined;
@@ -614,11 +619,13 @@ export class DynamoStorage implements IStorage {
         ExclusiveStartKey: cursor,
         FilterExpression: includeInvoiceNumbers
           ? "(begins_with(sk, :message) AND #direction = :out) OR (begins_with(pk, :order) AND sk = :invoice)"
-          : "begins_with(sk, :message) AND #direction = :out",
-        ExpressionAttributeNames: { "#direction": "direction" },
+          : "begins_with(pk, :order) AND begins_with(sk, :message) AND #direction = :out" +
+            (messageId === undefined ? "" : " AND #id = :id"),
+        ExpressionAttributeNames: { "#direction": "direction", ...(messageId === undefined ? {} : { "#id": "id" }) },
         ExpressionAttributeValues: {
-          ":message": "MSG#", ":out": "out",
-          ...(includeInvoiceNumbers ? { ":order": "ORDER#", ":invoice": "INVOICE" } : {}),
+          ":message": "MSG#", ":out": "out", ":order": "ORDER#",
+          ...(includeInvoiceNumbers ? { ":invoice": "INVOICE" } : {}),
+          ...(messageId === undefined ? {} : { ":id": messageId }),
         },
       }));
       for (const row of result.Items ?? []) {
@@ -626,12 +633,11 @@ export class DynamoStorage implements IStorage {
         if (row.sk === "INVOICE" && typeof row.invoiceNumber === "string") {
           invoiceNumbers.set(key.slice("ORDER#".length), row.invoiceNumber);
         } else if (row.delivered !== false && (key.startsWith("ORDER#") || key.startsWith("THREAD#"))) {
-          const message = toMessage(row);
-          messages.push(key.startsWith("ORDER#") ? { ...message, orderId: key.slice("ORDER#".length) } : message);
+          messages.push(toMessage(row));
         }
       }
       cursor = result.LastEvaluatedKey;
-    } while (cursor);
+    } while (cursor && (messageId === undefined || messages.length === 0));
     return { messages, invoiceNumbers };
   }
 
@@ -753,12 +759,12 @@ export class DynamoStorage implements IStorage {
         ExpressionAttributeValues: { ":pk": "MAILBOX#inbox", ":sk": "THREAD#" },
       }),
       this.listUnmatchedMail(),
-      box === "history" ? this.scanSentMail() : undefined,
+      box === "inbox" ? this.scanSentMail() : undefined,
     ]);
-    const sentThreadIds = new Set(sent?.messages.flatMap(({ threadId }) => threadId ? [threadId] : []));
+    const filedThreadIds = new Set(rows.map((row) => String(row.sk).slice("THREAD#".length)));
     const threads = [...rows.map(toThread), ...legacy.map(legacyThread)]
-      .filter((thread) => getThreadMailbox(thread) === box || (box === "history" && sentThreadIds.has(thread.threadId)))
-      .concat(sent?.messages.filter((message) => message.orderId && !message.threadId).map(orderSentThread) ?? [])
+      .filter((thread) => getThreadMailbox(thread) === box)
+      .concat(sent?.messages.filter((message) => message.orderId && !message.threadId && !filedThreadIds.has(ORDER_SENT_THREAD_PREFIX + message.id)).map(orderSentThread) ?? [])
       .sort((a, b) => b.lastMessageAt.localeCompare(a.lastMessageAt));
     const olderThreads = threads.filter((thread) => !thread.lastSender);
     for (let index = 0; index < olderThreads.length; index += 10) {
@@ -782,7 +788,12 @@ export class DynamoStorage implements IStorage {
     if (threadId.startsWith(ORDER_SENT_THREAD_PREFIX)) {
       const message = await this.getMailMessage(threadId.slice(ORDER_SENT_THREAD_PREFIX.length));
       if (!message?.orderId || message.threadId || message.direction !== "out" || message.delivered === false) return undefined;
-      return { thread: orderSentThread(message), messages: [message] };
+      const { Item } = await doc.send(new GetCommand({
+        TableName: tableName,
+        Key: { pk: "MAILBOX#inbox", sk: `THREAD#${threadId}` },
+        ConsistentRead: true,
+      }));
+      return { thread: Item ? toThread(Item) : orderSentThread(message), messages: [message] };
     }
     if (threadId.startsWith("unmatched-")) {
       const id = threadId.slice("unmatched-".length);
@@ -818,12 +829,16 @@ export class DynamoStorage implements IStorage {
       TableName: tableName,
       Key: { pk: `MAILMSG#${id}`, sk: "META" },
     }));
-    if (!pointer.Item?.messagePk || !pointer.Item.messageSk) return undefined;
-    const loaded = await doc.send(new GetCommand({
-      TableName: tableName,
-      Key: { pk: pointer.Item.messagePk, sk: pointer.Item.messageSk },
-    }));
-    return loaded.Item ? toMessage(loaded.Item) : undefined;
+    if (pointer.Item?.messagePk && pointer.Item.messageSk) {
+      const loaded = await doc.send(new GetCommand({
+        TableName: tableName,
+        Key: { pk: pointer.Item.messagePk, sk: pointer.Item.messageSk },
+      }));
+      if (loaded.Item) return toMessage(loaded.Item);
+    }
+    // Older outbound order messages can exist without a mailbox lookup record.
+    const { messages } = await this.scanSentMail(false, id);
+    return messages[0];
   }
 
   async saveThreadMessage(input: {
@@ -865,7 +880,7 @@ export class DynamoStorage implements IStorage {
       Update: {
         TableName: tableName,
         Key: { pk: "MAILBOX#inbox", sk: `THREAD#${input.threadId}` },
-        UpdateExpression: "SET threadId = :thread, subject = if_not_exists(subject, :subject), correspondent = :correspondent, lastSender = :sender, lastSenderAt = :at, snippet = :snippet, lastMessageAt = :at, archived = :open ADD unreadCount :one",
+        UpdateExpression: "SET threadId = :thread, subject = if_not_exists(subject, :subject), correspondent = :correspondent, lastSender = :sender, lastSenderAt = :at, snippet = :snippet, lastMessageAt = :at, archived = if_not_exists(archived, :open) ADD unreadCount :one",
         ExpressionAttributeValues: {
           ":thread": input.threadId,
           ":subject": input.subject,
@@ -894,6 +909,29 @@ export class DynamoStorage implements IStorage {
   async moveMailThread(threadId: string, destination: Mailbox): Promise<void> {
     const legacy = threadId.startsWith("unmatched-");
     let key = { pk: "MAILBOX#inbox", sk: `THREAD#${threadId}` };
+    if (threadId.startsWith(ORDER_SENT_THREAD_PREFIX)) {
+      const found = await this.getMailThread(threadId);
+      if (!found) throw new Error("Message not found");
+      const { thread } = found;
+      const protectSpam = destination === "test" || destination === "history";
+      await doc.send(new PutCommand({
+        TableName: tableName,
+        Item: {
+          ...key,
+          ...thread,
+          lastSenderAt: thread.lastMessageAt,
+          archived: destination === "archive",
+          spam: destination === "spam",
+          inTest: destination === "test",
+          inHistory: destination === "history",
+        },
+        ...(protectSpam ? {
+          ConditionExpression: "attribute_not_exists(spam) OR spam = :notSpam",
+          ExpressionAttributeValues: { ":notSpam": false },
+        } : {}),
+      }));
+      return;
+    }
     if (legacy) {
       const found = await this.getMailThread(threadId);
       if (!found) throw new Error("Message not found");
@@ -902,16 +940,20 @@ export class DynamoStorage implements IStorage {
     }
     const moveToHistory = destination === "history";
     const moveToSpam = destination === "spam";
-    const protectSpam = moveToHistory;
-    const removeFields = destination === "inbox" ? "inHistory, spam" : "inHistory";
+    const moveToTest = destination === "test";
+    const protectSpam = moveToHistory || moveToTest;
+    const setFields = ["archived = :archived"];
+    const removeFields: string[] = [];
+    if (moveToHistory) setFields.push("inHistory = :history");
+    else removeFields.push("inHistory");
+    if (moveToTest) setFields.push("inTest = :test");
+    else removeFields.push("inTest");
+    if (moveToSpam) setFields.push("spam = :spam");
+    if (destination === "inbox") removeFields.push("spam");
     await doc.send(new UpdateCommand({
       TableName: tableName,
       Key: key,
-      UpdateExpression: moveToHistory
-        ? "SET archived = :archived, inHistory = :history"
-        : moveToSpam
-          ? "SET archived = :archived, spam = :spam REMOVE inHistory"
-          : `SET archived = :archived REMOVE ${removeFields}`,
+      UpdateExpression: `SET ${setFields.join(", ")} REMOVE ${removeFields.join(", ")}`,
       ConditionExpression: protectSpam
         ? "attribute_exists(pk) AND (attribute_not_exists(spam) OR spam = :notSpam)"
         : "attribute_exists(pk)",
@@ -919,6 +961,7 @@ export class DynamoStorage implements IStorage {
         ":archived": destination === "archive",
         ...(moveToHistory ? { ":history": true } : {}),
         ...(moveToSpam ? { ":spam": true } : {}),
+        ...(moveToTest ? { ":test": true } : {}),
         ...(protectSpam ? { ":notSpam": false } : {}),
       },
     }));
