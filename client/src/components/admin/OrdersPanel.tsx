@@ -1,3 +1,4 @@
+import { AdminSearch } from "./AdminSearch";
 import { invoiceDraftSettingsSchema } from "@shared/invoice-terms";
 import { createInvoiceDraft, type InvoiceDraft } from "./payment-invoice";
 import { useEffect, useRef, useState } from "react";
@@ -271,6 +272,17 @@ export function OrdersPanel({ onReviewInvoice }: { onReviewInvoice: (draft: Invo
           </div>
         </div>
       ) : (
+        <AdminSearch<Order> scope="orders" key={String(showHistory)} renderResult={(order) => (
+          <button key={order.id} type="button" className="block w-full p-4 text-left hover:bg-muted/30"
+            onClick={() => {
+              setShowHistory(Boolean(order.inHistory));
+              setCheckedIds(new Set());
+              void openOrder(order.id).catch(() => setError("Could not open the order."));
+            }}>
+            <span className="font-semibold">{order.name}</span>
+            <span className="block text-sm text-muted-foreground">{order.email} · {order.inHistory ? "History" : "Current orders"}</span>
+          </button>
+        )}>
         <div className="bg-white rounded-3xl border border-border overflow-hidden">
           {visibleOrders.length === 0 ? (
             <p className="p-8 text-center text-muted-foreground">{showHistory ? "No orders in History." : "No current orders."}</p>
@@ -327,6 +339,7 @@ export function OrdersPanel({ onReviewInvoice }: { onReviewInvoice: (draft: Invo
             </div>
           )}
         </div>
+        </AdminSearch>
       )}
     </div>
   );

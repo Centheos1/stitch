@@ -127,6 +127,7 @@ async function fileMessage(mail: ParsedMail, sesMessageId: string, recipients: s
     from,
     to: (to[0] || recipients[0] || ""),
     cc: cc.join(", ") || undefined,
+    participantNames: [mail.from, mail.to, mail.cc].flat().flatMap((header) => header?.value.map(({ name }) => name) ?? []).filter(Boolean).join(", ") || undefined,
     subject: mail.subject || "(no subject)",
     text,
     htmlKey: stored.htmlKey,

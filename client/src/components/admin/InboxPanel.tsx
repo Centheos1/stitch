@@ -1,3 +1,4 @@
+import { AdminSearch } from "./AdminSearch";
 import { INVOICE_PAYMENT_PLACEHOLDER, invoiceDraftSettingsSchema } from "@shared/invoice-terms";
 import { createInvoiceDraft, type InvoiceDraft } from "./payment-invoice";
 import { INVOICE_LOGO_HTML, STITCH_LOGO_URL, isPaymentInvoice } from "@shared/branding";
@@ -7,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { apiRequest } from "@/lib/queryClient";
-import { ORDER_SENT_THREAD_PREFIX, INBOX_FROM_ADDRESSES, PROBLEM_REPORT_SUBJECT, type Mailbox, type MailThread, type Order, type OrderItem, type OrderMessage } from "@shared/schema";
+import { getThreadMailbox, ORDER_SENT_THREAD_PREFIX, INBOX_FROM_ADDRESSES, PROBLEM_REPORT_SUBJECT, type Mailbox, type MailThread, type Order, type OrderItem, type OrderMessage } from "@shared/schema";
 import { AttachmentList, MailBody } from "@/components/admin/MailBody";
 import { Loader2, Paperclip, Send, X } from "lucide-react";
 
@@ -113,6 +114,7 @@ function Editor({ initialHtml, focusOnMount, onChange, invoiceAction, latestDisp
 }
 
 export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }) {
+  const [returnSearch, setReturnSearch] = useState("");
   const [box, setBox] = useState<Mailbox>("inbox");
   const [threads, setThreads] = useState<MailThread[]>([]);
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
@@ -166,6 +168,7 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
   const switchBox = async (nextBox: Mailbox) => {
     if (composing && !closeComposer()) return;
     threadRequest.current += 1;
+    setReturnSearch("");
     setBox(nextBox);
     setThreads([]);
     setCheckedIds(new Set());
@@ -213,7 +216,8 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
     setMode("new");
   };
 
-  const openThread = async (threadId: string) => {
+  const openThread = async (threadId: string, search = "") => {
+    setReturnSearch(search);
     const request = ++threadRequest.current;
     setComposing(false);
     setSelectedId(threadId);
@@ -223,6 +227,14 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
     if (request !== threadRequest.current) return;
     setBundle(next);
     setThreads((current) => current.map((thread) => thread.threadId === threadId ? { ...thread, unreadCount: 0 } : thread));
+  };
+
+  const closeThread = (backToSearch = false) => {
+    threadRequest.current += 1;
+    if (!backToSearch) setReturnSearch("");
+    setBundle(null);
+    setSelectedId(null);
+    setComposing(false);
   };
 
   const uploadFiles = async (list: FileList | null) => {
@@ -597,7 +609,7 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
             {mailboxes[mailbox]}
           </Button>
         ))}
-        <Button type="button" variant="outline" className="rounded-xl" disabled={bulkAction !== null} onClick={() => { setComposing(true); setBundle(null); setSelectedId(null); resetComposer(); }}>Compose</Button>
+        <Button type="button" variant="outline" className="rounded-xl" disabled={bulkAction !== null} onClick={() => { setReturnSearch(""); setComposing(true); setBundle(null); setSelectedId(null); resetComposer(); }}>Compose</Button>
         <Button type="button" variant={box === "history" ? "default" : "outline"}
           className={`rounded-xl ${box === "history" ? "border-[#2D9950] bg-[#2D9950] text-white hover:border-[#2D9950] hover:bg-[#2D9950]" : ""}`}
           disabled={bulkAction !== null} onClick={() => void switchBox("history")}>
@@ -612,7 +624,14 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
       {bundle && selectedId ? (
         <div className="rounded-3xl border border-border bg-white p-6">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-            <Button variant="outline" size="sm" className="rounded-xl" onClick={() => { setBundle(null); setSelectedId(null); setComposing(false); }}>All mail</Button>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" size="sm" className="rounded-xl" onClick={() => closeThread()}>All mail</Button>
+              {returnSearch && (
+                <Button variant="outline" size="sm" className="rounded-xl" onClick={() => closeThread(true)}>
+                  Back to search results
+                </Button>
+              )}
+            </div>
             <div className="flex flex-wrap gap-2">
               <Button size="sm" variant="outline" className="rounded-xl" disabled={sending} onClick={() => moveConversation(box === "inbox" ? "archive" : "restore")}>{box === "inbox" ? "Archive" : "Move to inbox"}</Button>
               {!bundle.thread.spam && (
@@ -684,6 +703,19 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
 
         </div>
       ) : composing ? null : (
+        <AdminSearch<MailThread> scope="inbox" key={box} initialQuery={returnSearch} renderResult={(thread, query) => (
+          <button key={thread.threadId} type="button" className="block w-full p-4 text-left hover:bg-muted/30"
+            onClick={async () => {
+              const folder = getThreadMailbox(thread);
+              if (folder !== box) await switchBox(folder);
+              await openThread(thread.threadId, query).catch((err) => setError(errorText(err)));
+            }}>
+            <span className="font-semibold">{thread.subject}</span>
+            <span className="block text-sm text-muted-foreground">
+              {thread.lastSender || thread.correspondent} · {{ ...mailboxes, history: "History" }[getThreadMailbox(thread)]}
+            </span>
+          </button>
+        )}>
         <div className="overflow-hidden rounded-3xl border border-border bg-white">
           {threads.length === 0 ? (
             <p className="p-8 text-center text-muted-foreground">{{ spam: "No spam messages.", test: "No test conversations.", archive: "Nothing is archived.", history: "No conversations in History.", inbox: "The inbox is empty." }[box]}</p>
@@ -767,6 +799,7 @@ export function InboxPanel({ initialInvoice }: { initialInvoice?: InvoiceDraft }
             </div>
           )}
         </div>
+        </AdminSearch>
       )}
     </div>
   );

@@ -259,9 +259,10 @@ export async function registerRoutes(
     }
   });
 
-  app.get("/api/admin/orders", requireAdmin, async (_req, res) => {
+  app.get("/api/admin/orders", requireAdmin, async (req, res) => {
     try {
-      res.json(await storage.listOrders());
+      const query = typeof req.query.q === "string" ? req.query.q.trim().slice(0, 200) : "";
+      res.json(query ? await storage.searchOrders(query) : await storage.listOrders());
     } catch (err) {
       logError("List orders", err);
       res.status(500).json({ message: "Internal server error" });
@@ -270,6 +271,8 @@ export async function registerRoutes(
 
   app.get("/api/admin/inbox", requireAdmin, async (req, res) => {
     try {
+      const query = typeof req.query.q === "string" ? req.query.q.trim().slice(0, 200) : "";
+      if (query) return res.json(await storage.searchMail(query));
       const box = mailboxSchema.safeParse(req.query.box);
       res.json(await storage.listMailThreads(box.success ? box.data : "inbox"));
     } catch (err) {

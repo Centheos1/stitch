@@ -143,6 +143,7 @@ export const orderMessageSchema = z.object({
   to: z.string(),
   cc: z.string().optional(),
   bcc: z.string().optional(),
+  participantNames: z.string().optional(),
   subject: z.string(),
   text: z.string(),
   htmlKey: z.string().optional(),
