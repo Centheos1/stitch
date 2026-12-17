@@ -113,6 +113,7 @@ export const api = {
       method: "POST" as const,
       path: "/api/orders" as const,
       input: orderQuoteInput.extend({
+        phone: insertOrderSchema.shape.phone,
         expectedTotal: z.number().int().nonnegative().safe(),
         expectedShipping: z.number().int().nonnegative().safe(),
       }),

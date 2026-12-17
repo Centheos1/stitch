@@ -62,7 +62,7 @@ export interface IStorage {
   getShippingSettings(): Promise<ShippingSettings>;
   setShippingSettings(settings: ShippingSettings): Promise<void>;
   quoteOrder(input: QuoteInput): Promise<{ subtotal: number; unitPrices: number[]; shippingAmount: number; totalAmount: number }>;
-  createOrder(input: QuoteInput & { expectedTotal: number; expectedShipping: number }): Promise<{ order: Order; items: OrderItem[] }>;
+  createOrder(input: QuoteInput & Pick<Order, "phone"> & { expectedTotal: number; expectedShipping: number }): Promise<{ order: Order; items: OrderItem[] }>;
   listOrders(): Promise<Order[]>;
   searchOrders(query: string): Promise<Order[]>;
   searchMail(query: string): Promise<MailThread[]>;
@@ -550,7 +550,7 @@ export class DynamoStorage implements IStorage {
     return { lines, quote: { subtotal: merchandise, unitPrices: lines.map((line) => line.unitPrice ?? 0), shippingAmount, totalAmount } };
   }
 
-  async createOrder(input: QuoteInput & { expectedTotal: number; expectedShipping: number }): Promise<{ order: Order; items: OrderItem[] }> {
+  async createOrder(input: QuoteInput & Pick<Order, "phone"> & { expectedTotal: number; expectedShipping: number }): Promise<{ order: Order; items: OrderItem[] }> {
     const { lines, quote } = await this.prepareOrder(input);
     if (quote.totalAmount !== input.expectedTotal || quote.shippingAmount !== input.expectedShipping) {
       throw new OrderRequestError("The order total changed. Please review the updated order total.", 409);
@@ -559,6 +559,7 @@ export class DynamoStorage implements IStorage {
       id: randomUUID(),
       name: input.name,
       email: input.email,
+      phone: input.phone || undefined,
       address: input.address,
       totalAmount: quote.totalAmount,
       shippingAmount: quote.shippingAmount,

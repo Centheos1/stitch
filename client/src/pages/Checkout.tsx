@@ -14,7 +14,7 @@ import { CheckCircle2, Loader2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
 
-import { australianPostcodeSchema, checkoutShippingAmount, freeDeliverySuburbsSchema } from "@shared/schema";
+import { australianPostcodeSchema, checkoutShippingAmount, freeDeliverySuburbsSchema, orderPhoneSchema } from "@shared/schema";
 import { orderQuoteResponse, type OrderInput } from "@shared/routes";
 import { useMutation, useQuery } from "@tanstack/react-query";
 
@@ -23,6 +23,7 @@ const australianStates = ["ACT", "NSW", "NT", "QLD", "SA", "TAS", "VIC", "WA"];
 const checkoutSchema = z.object({
   name: z.string().min(2, "Name is required"),
   email: z.string().email("Valid email is required"),
+  phone: orderPhoneSchema,
   street: z.string().trim().min(1, "Street address is required").max(120),
   unit: z.string().trim().max(80),
   suburb: z.string().trim().min(1, "Suburb or town is required").max(80),
@@ -108,7 +109,7 @@ export default function Checkout() {
 
   const form = useForm<CheckoutFormData>({
     resolver: zodResolver(checkoutSchema),
-    defaultValues: { name: "", email: "", street: "", unit: "", suburb: "", state: "", shippingPostcode: "" },
+    defaultValues: { name: "", email: "", phone: "", street: "", unit: "", suburb: "", state: "", shippingPostcode: "" },
   });
 
   const orderItems = items.map((item) => ({
@@ -168,7 +169,7 @@ export default function Checkout() {
         toast({ title: "Order prices updated", description: "Check the updated prices, then select Order to submit." });
         return;
       }
-      await createOrder.mutateAsync({ ...input, expectedTotal: currentRate.totalAmount, expectedShipping: currentRate.shippingAmount });
+      await createOrder.mutateAsync({ ...input, phone: data.phone || undefined, expectedTotal: currentRate.totalAmount, expectedShipping: currentRate.shippingAmount });
     } catch (error) {
       setQuoted(undefined);
       toast({
@@ -258,6 +259,20 @@ export default function Checkout() {
                     <FormLabel className="text-base font-semibold">Email Address</FormLabel>
                     <FormControl>
                       <Input placeholder="jane@example.com" type="email" autoComplete="email" className="h-14 rounded-xl text-lg bg-background" {...field} />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+
+              <FormField
+                control={form.control}
+                name="phone"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel className="text-base font-semibold">Phone number</FormLabel>
+                    <FormControl>
+                      <Input type="tel" autoComplete="tel" maxLength={32} className="h-14 rounded-xl text-lg bg-background" {...field} />
                     </FormControl>
                     <FormMessage />
                   </FormItem>

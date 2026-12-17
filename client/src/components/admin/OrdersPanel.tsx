@@ -192,6 +192,7 @@ export function OrdersPanel({ onReviewInvoice }: { onReviewInvoice: (draft: Invo
             <div>
               <h2 className="font-display text-2xl font-bold">{bundle.order.name}</h2>
               <p className="text-sm text-muted-foreground">{bundle.order.email}</p>
+              {bundle.order.phone && <p className="text-sm text-muted-foreground">{bundle.order.phone}</p>}
               <p className="text-sm text-muted-foreground">{bundle.order.address}{bundle.order.shippingPostcode && ` · Postcode ${bundle.order.shippingPostcode}`}</p>
             </div>
             <div className="text-right">

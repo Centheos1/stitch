@@ -93,10 +93,14 @@ export const productSchema = z.object({
   createdAt: z.string(),
 });
 
+export const orderPhoneSchema = z.string().trim().max(32, "Use 32 characters or fewer.")
+  .refine((value) => !value || /^\+?[\d ().-]+$/.test(value) && /\d/.test(value), "Enter a valid phone number.");
+
 export const orderSchema = z.object({
   id: z.string(),
   name: z.string().min(1),
   email: z.string().email(),
+  phone: orderPhoneSchema.optional(),
   address: z.string().min(1),
   totalAmount: z.number().int(),
   shippingAmount: z.number().int().nonnegative().optional(),
